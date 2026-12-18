@@ -2,7 +2,7 @@
 # Đẩy tag + đăng release. Cần: GITHUB_TOKEN (repo scope) và remote origin đã trỏ đúng repo.
 set -euo pipefail
 REPO=aoepro/MusicMixStudio
-VERSION=1.4.5
+VERSION=1.4.6
 TAG=v$VERSION
 : "${GITHUB_TOKEN:?can GITHUB_TOKEN}"
 cd "$(dirname "$0")"

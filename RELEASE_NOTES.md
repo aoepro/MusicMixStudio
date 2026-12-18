@@ -1,11 +1,12 @@
-# MusicMix Studio 1.4.5 (bản viết lại)
+# MusicMix Studio 1.4.6 (bản viết lại)
 
-- Sửa giao diện: nhãn ô nhập rộng hơn (không bị cắt chữ), footer (trạng thái + tiến trình + nút) luôn hiện,
-  combobox/spinbox nền tối chữ sáng, theme checkbox, font mặc định Segoe UI (Windows).
+- Làm lại giao diện theo bản gốc: header bar (tên + phiên bản + nút Bản quyền), tab đánh số 1/2/3
+  có gạch chân mint, card bo góc có icon, bảng nhóm nhạc (Nhóm / Thư mục / Có sẵn / Số bài),
+  ô thời lượng Giờ-Phút-Giây cho Từ/Đến, dòng thông số xuất (1920x1080 · 30 fps · H.264 High/4.1 · CBR),
+  footer Tóm tắt + Đã chạy/Còn khoảng + nút Tạo video (mint) / Hủy / Kiểm tra cập nhật / Mở thư mục xuất.
 - Giống bản gốc ở tên file đầu ra: Loop 1 video → tên file video gốc; ghép nhiều clip → `<STT> - <tên>`.
 - Đủ tính năng 1.4.3: nguồn nhạc 4 nhóm, kho video nền, Loop 1 video, chuyển cảnh xfade 10 kiểu,
   hiệu ứng nhạc (18), sóng nhạc từ clip (6), khung Máy Quay Live (tự vẽ + 8 kiểu clip),
   Nút Kêu Gọi (4 bộ), Lyric .lrc/.srt (ASS, xem trước 16:9, kéo vị trí), sound effect, MP3 320k,
   chất lượng 720p/1080p/1440p/4K30, NVENC hoặc CPU, CBR, GOP 15.
-- Bản quyền: key offline CODE_HASH hoặc key online qua Supabase (project render-music-pro).
 - Tự kiểm: `Music Mix Studio.exe --selftest render`.

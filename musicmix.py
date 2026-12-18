@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -60,15 +60,24 @@ MODES = {"1 tổ hợp": [0], "2 tổ hợp": [0, 1], "3 tổ hợp": [0, 1, 2],
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 FLAGS = CREATE_NO_WINDOW
 
-WORKSPACE = "#16171b"
-PANEL = "#212328"
-FIELD = "#181a1e"
-TEXT = "#f0f2f5"
-MUTED = "#b4bbc6"
-ACCENT = "#82dfc0"
-ERROR = "#ffac9e"
-BORDER = "#373b45"
-CONTROL_BORDER = "#656d7c"
+WORKSPACE = "#1c1c1e"
+PANEL = "#232325"
+CARD = "#232325"
+CARD_BORDER = "#303032"
+FIELD = "#191919"
+INPUT_BORDER = "#3c3c3c"
+BTN_BG = "#252525"
+BTN_BORDER = "#4a4a4a"
+TEXT = "#e6e6e6"
+LABEL_TEXT = "#cfcfcf"
+MUTED = "#9a9a9a"
+HINT_TEXT = "#8a8a8a"
+ACCENT = "#6ee7b7"
+PRIMARY_BG = "#7fe3c4"
+PRIMARY_FG = "#10352b"
+ERROR = "#ff9a8c"
+BORDER = "#303032"
+CONTROL_BORDER = "#4a4a4a"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -999,6 +1008,16 @@ class App(tk.Tk):
         for i in range(4):
             self.v[f"folder{i}"] = tk.StringVar(value="")
             self.v[f"count{i}"] = tk.IntVar(value=0)
+        self.tmin = [tk.StringVar(value="0"), tk.StringVar(value="10"), tk.StringVar(value="0")]
+        self.tmax = [tk.StringVar(value="0"), tk.StringVar(value="15"), tk.StringVar(value="0")]
+        for key, group in (("minimum", self.tmin), ("maximum", self.tmax)):
+            try:
+                seconds = int(float(self.DEFAULTS[key]))
+            except ValueError:
+                seconds = 0
+            group[0].set(str(seconds // 3600))
+            group[1].set(str(seconds % 3600 // 60))
+            group[2].set(str(seconds % 60))
         self.var_log = tk.StringVar(value="")
         self.var_status = tk.StringVar(value="Sẵn sàng.")
         self.var_progress = tk.DoubleVar(value=0.0)
@@ -1016,242 +1035,447 @@ class App(tk.Tk):
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure(".", background=WORKSPACE, foreground=TEXT)
-        style.configure("TFrame", background=WORKSPACE)
-        style.configure("Panel.TFrame", background=PANEL)
-        style.configure("TLabel", background=WORKSPACE, foreground=TEXT)
-        style.configure("Panel.TLabel", background=PANEL, foreground=TEXT)
-        style.configure("Hint.TLabel", background=PANEL, foreground=MUTED)
-        style.configure("Title.TLabel", background=PANEL, foreground=TEXT, font=("Segoe UI", 12, "bold"))
-        style.configure("TNotebook", background=WORKSPACE, borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(14, 8))
-        style.configure("TCheckbutton", background=WORKSPACE, foreground=TEXT,
-                        indicatorbackground=FIELD, indicatorforeground=ACCENT)
-        style.map("TCheckbutton",
-                  indicatorbackground=[("selected", FIELD), ("!selected", FIELD)],
-                  indicatorforeground=[("selected", ACCENT), ("!selected", FIELD)],
-                  foreground=[("active", TEXT)])
-        style.configure("Panel.TCheckbutton", background=PANEL, foreground=TEXT,
-                        indicatorbackground=FIELD, indicatorforeground=ACCENT)
-        style.map("Panel.TCheckbutton",
-                  indicatorbackground=[("selected", FIELD), ("!selected", FIELD)],
-                  indicatorforeground=[("selected", ACCENT), ("!selected", FIELD)],
-                  foreground=[("active", TEXT)])
-        style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT,
-                        bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
         style.configure("TCombobox", fieldbackground=FIELD, background=FIELD, foreground=TEXT,
-                        arrowcolor=TEXT, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
+                        arrowcolor=MUTED, bordercolor=INPUT_BORDER, lightcolor=FIELD,
+                        darkcolor=FIELD, padding=4)
         style.map("TCombobox",
-                  fieldbackground=[("readonly", FIELD), ("disabled", PANEL)],
-                  foreground=[("readonly", TEXT)],
+                  fieldbackground=[("readonly", FIELD), ("disabled", CARD)],
+                  foreground=[("readonly", TEXT), ("disabled", HINT_TEXT)],
                   selectbackground=[("readonly", FIELD)],
-                  selectforeground=[("readonly", TEXT)])
-        style.configure("TSpinbox", fieldbackground=FIELD, background=FIELD, foreground=TEXT,
-                        arrowcolor=TEXT, bordercolor=BORDER)
-        style.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=CONTROL_BORDER,
-                        lightcolor=PANEL, darkcolor=PANEL)
-        style.map("TButton", background=[("active", "#2c2f36")])
-        style.configure("Primary.TButton", padding=(14, 6))
+                  selectforeground=[("readonly", TEXT)],
+                  bordercolor=[("focus", ACCENT)])
+        style.configure("Horizontal.TProgressbar", troughcolor="#2a2c31", background=ACCENT,
+                        bordercolor=CARD_BORDER, lightcolor=ACCENT, darkcolor=ACCENT)
+        self.option_add("*TCombobox*Listbox.background", FIELD)
+        self.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        self.option_add("*TCombobox*Listbox.selectForeground", PRIMARY_FG)
 
-    # --- giao diện
-    def panel(self, host, title, icon=None):
-        frame = ttk.Frame(host, style="Panel.TFrame", padding=12)
-        frame.pack(fill="x", pady=(0, 10))
-        ttk.Label(frame, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, 8))
-        return frame
+    # --- khối giao diện
+    def card(self, parent, title, icon=None):
+        box = tk.Frame(parent, bg=CARD, highlightbackground=CARD_BORDER, highlightthickness=1)
+        box.pack(fill="x", pady=(0, 12))
+        head = tk.Frame(box, bg=CARD)
+        head.pack(fill="x", padx=14, pady=(10, 6))
+        if icon and icon in self.icons:
+            tk.Label(head, image=self.icons[icon], bg=CARD).pack(side="left", padx=(0, 6))
+        tk.Label(head, text=title, bg=CARD, fg=TEXT, font=("Segoe UI", 10, "bold")).pack(side="left")
+        body = tk.Frame(box, bg=CARD)
+        body.pack(fill="x", padx=14, pady=(0, 12))
+        body.head = head
+        return body
 
-    def path_row(self, host, key, label, browse_title="Chọn thư mục"):
-        row = ttk.Frame(host, style="Panel.TFrame")
-        row.pack(fill="x", pady=3)
-        ttk.Label(row, text=label, style="Hint.TLabel", width=26, anchor="w").pack(side="left")
-        ttk.Entry(row, textvariable=self.v[key], width=60).pack(side="left", fill="x", expand=True)
+    def lbl(self, parent, text, fg=None, width=None):
+        lab = tk.Label(parent, text=text, bg=CARD, fg=fg or LABEL_TEXT, font=("Segoe UI", 9))
+        if width:
+            lab.configure(width=width, anchor="w")
+        return lab
 
-        def pick():
-            chosen = filedialog.askdirectory(title=browse_title)
-            if chosen:
-                self.v[key].set(chosen)
-        ttk.Button(row, text="…", width=3, command=pick).pack(side="left", padx=(6, 0))
+    def entry(self, parent, var, width=18):
+        return tk.Entry(parent, textvariable=var, width=width, bg=FIELD, fg=TEXT, insertbackground=TEXT,
+                        relief="flat", highlightthickness=1, highlightbackground=INPUT_BORDER,
+                        highlightcolor=ACCENT, font=("Segoe UI", 10))
 
-    def combo_row(self, host, key, label, values):
-        row = ttk.Frame(host, style="Panel.TFrame")
-        row.pack(fill="x", pady=3)
-        ttk.Label(row, text=label, style="Hint.TLabel", width=26, anchor="w").pack(side="left")
-        ttk.Combobox(row, textvariable=self.v[key], values=list(values), state="readonly",
-                     width=26).pack(side="left")
-        return row
+    def button(self, parent, text, command, primary=False, width=None, small=False):
+        bg = PRIMARY_BG if primary else BTN_BG
+        fg = PRIMARY_FG if primary else TEXT
+        btn = tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
+                        activebackground=("#6fd3b4" if primary else "#303032"),
+                        activeforeground=fg, relief="flat", bd=0, highlightthickness=1,
+                        highlightbackground=(PRIMARY_BG if primary else BTN_BORDER),
+                        font=("Segoe UI", 9, "bold" if primary else "normal"),
+                        padx=(14 if primary else 10), pady=(7 if primary else 4))
+        if width:
+            btn.configure(width=width)
+        return btn
 
-    def entry_row(self, host, key, label, width=12):
-        row = ttk.Frame(host, style="Panel.TFrame")
-        row.pack(fill="x", pady=3)
-        ttk.Label(row, text=label, style="Hint.TLabel", width=26, anchor="w").pack(side="left")
-        ttk.Entry(row, textvariable=self.v[key], width=width).pack(side="left")
-        return row
+    def check(self, parent, var, text):
+        return tk.Checkbutton(parent, text=text, variable=var, bg=CARD, fg=LABEL_TEXT,
+                              activebackground=CARD, activeforeground=TEXT, selectcolor=FIELD,
+                              highlightthickness=0, bd=0, font=("Segoe UI", 9))
 
-    def check_row(self, host, key, label):
-        ttk.Checkbutton(host, text=label, variable=self.v[key],
-                        style="Panel.TCheckbutton").pack(anchor="w", pady=2)
+    def radio(self, parent, var, value, text):
+        return tk.Radiobutton(parent, text=text, variable=var, value=value, bg=CARD, fg=LABEL_TEXT,
+                              activebackground=CARD, activeforeground=TEXT, selectcolor=FIELD,
+                              highlightthickness=0, bd=0, font=("Segoe UI", 9))
+
+    def combo(self, parent, var, values, width=18):
+        return ttk.Combobox(parent, textvariable=var, values=list(values), state="readonly", width=width,
+                            font=("Segoe UI", 10))
+
+    def spin(self, parent, var, lo=0, hi=9999, width=5):
+        return tk.Spinbox(parent, from_=lo, to=hi, textvariable=var, width=width, bg=FIELD, fg=TEXT,
+                          buttonbackground="#2a2c31", insertbackground=TEXT, relief="flat",
+                          highlightthickness=1, highlightbackground=INPUT_BORDER, highlightcolor=ACCENT,
+                          font=("Segoe UI", 10))
+
+    def field_row(self, parent, label, builder, label_width=30, pady=3):
+        row = tk.Frame(parent, bg=CARD)
+        row.pack(fill="x", pady=pady)
+        self.lbl(row, label, width=label_width).pack(side="left")
+        widget = builder(row)
+        widget.pack(side="left")
+        return row, widget
 
     def _build(self):
-        footer = ttk.Frame(self, padding=(12, 6, 12, 10), style="Panel.TFrame")
+        # --- header
+        header = tk.Frame(self, bg="#1f1f1f")
+        header.pack(fill="x")
+        tk.Label(header, text=APP, bg="#1f1f1f", fg=TEXT, font=("Segoe UI", 11, "bold")).pack(
+            side="left", padx=(18, 8), pady=10)
+        self.var_version = tk.StringVar(value=f"v{VERSION}")
+        tk.Label(header, textvariable=self.var_version, bg="#1f1f1f", fg=MUTED,
+                 font=("Segoe UI", 9)).pack(side="left")
+        self.button(header, "Bản quyền", self.show_license).pack(side="right", padx=(0, 18), pady=8)
+
+        # --- tab bar
+        tabs = tk.Frame(self, bg=WORKSPACE)
+        tabs.pack(fill="x", padx=18, pady=(6, 0))
+        self.tab_buttons = []
+        self.tab_frames = []
+        bar = tk.Frame(tabs, bg=WORKSPACE)
+        bar.pack(fill="x")
+        for i, name in enumerate(("1. Nguồn + xuất", "2. Hiệu ứng", "3. Lyric")):
+            btn = tk.Button(bar, text=name, bd=0, relief="flat", bg=WORKSPACE, fg=MUTED,
+                            activebackground=WORKSPACE, activeforeground=ACCENT,
+                            highlightthickness=0, font=("Segoe UI", 10), padx=14, pady=6,
+                            command=lambda idx=i: self.show_tab(idx))
+            btn.pack(side="left", padx=(0, 4))
+            self.tab_buttons.append(btn)
+        tk.Frame(tabs, bg=CARD_BORDER, height=1).pack(fill="x")
+
+        # --- nội dung
+        content = tk.Frame(self, bg=WORKSPACE)
+        content.pack(fill="both", expand=True, padx=18, pady=(10, 0))
+        for _ in range(3):
+            frame = tk.Frame(content, bg=WORKSPACE)
+            self.tab_frames.append(frame)
+        self._build_source_tab(self.tab_frames[0])
+        self._build_effects_tab(self.tab_frames[1])
+        self._build_lyric_tab(self.tab_frames[2])
+
+        # --- footer
+        footer = tk.Frame(self, bg=WORKSPACE)
         footer.pack(side="bottom", fill="x")
-        top = ttk.Frame(self, padding=(12, 10, 12, 0))
-        top.pack(fill="both", expand=True)
-        nb = ttk.Notebook(top)
-        nb.pack(fill="both", expand=True)
-        tab1 = ttk.Frame(nb); tab2 = ttk.Frame(nb); tab3 = ttk.Frame(nb)
-        nb.add(tab1, text="Nguồn + xuất")
-        nb.add(tab2, text="Hiệu ứng")
-        nb.add(tab3, text="Lyric")
-        self._build_source_tab(tab1)
-        self._build_effects_tab(tab2)
-        self._build_lyric_tab(tab3)
+        tk.Frame(footer, bg=CARD_BORDER, height=1).pack(fill="x")
+        self.var_summary = tk.StringVar(value="Tóm tắt: chưa chọn nguồn nhạc.")
+        tk.Label(footer, textvariable=self.var_summary, bg=WORKSPACE, fg=MUTED,
+                 font=("Segoe UI", 9), anchor="w").pack(fill="x", padx=18, pady=(6, 0))
+        row = tk.Frame(footer, bg=WORKSPACE)
+        row.pack(fill="x", padx=18, pady=(4, 0))
+        ttk.Progressbar(row, variable=self.var_progress, maximum=1.0,
+                        style="Horizontal.TProgressbar").pack(fill="x", pady=(0, 6))
+        line = tk.Frame(footer, bg=WORKSPACE)
+        line.pack(fill="x", padx=18, pady=(0, 10))
+        tk.Label(line, textvariable=self.var_status, bg=WORKSPACE, fg=TEXT,
+                 font=("Segoe UI", 9)).pack(side="left")
+        self.var_clock = tk.StringVar(value="Đã chạy: 00:00:00  ·  Còn khoảng: --:--:--")
+        tk.Label(line, textvariable=self.var_clock, bg=WORKSPACE, fg=MUTED,
+                 font=("Segoe UI", 9)).pack(side="right")
+        self.btn_start = self.button(line, "Tạo video", self.begin, primary=True)
+        self.btn_start.pack(side="left", padx=(18, 8))
+        self.btn_cancel = self.button(line, "Hủy", self.cancel)
+        self.btn_cancel.pack(side="left")
+        self.btn_cancel.configure(state="disabled")
+        self.button(line, "Mở thư mục xuất", self.open_output).pack(side="right", padx=(8, 0))
+        self.button(line, "Kiểm tra cập nhật", self.check_update).pack(side="right")
+        self.show_tab(0)
+        for key, var in self.v.items():
+            var.trace_add("write", lambda *_: self.refresh_summary())
+        for i in range(4):
+            self.v[f"folder{i}"].trace_add("write", lambda *_: self.refresh_available())
+        self.v["video"].trace_add("write", lambda *_: self.refresh_available())
 
-        ttk.Label(footer, textvariable=self.var_status, style="Hint.TLabel").pack(anchor="w")
-        ttk.Progressbar(footer, variable=self.var_progress, maximum=1.0).pack(fill="x", pady=(4, 6))
-        btns = ttk.Frame(footer, style="Panel.TFrame")
-        btns.pack(fill="x")
-        self.btn_start = ttk.Button(btns, text="Tạo video", style="Primary.TButton", command=self.begin)
-        self.btn_start.pack(side="left")
-        self.btn_cancel = ttk.Button(btns, text="Hủy", command=self.cancel, state="disabled")
-        self.btn_cancel.pack(side="left", padx=(8, 0))
-        ttk.Button(btns, text="Mở thư mục xuất", command=self.open_output).pack(side="left", padx=(8, 0))
-        ttk.Button(btns, text="Kiểm tra cập nhật", command=self.check_update).pack(side="right")
-        self.log_label = ttk.Label(footer, textvariable=self.var_log, style="Hint.TLabel")
-        self.log_label.pack(anchor="w", pady=(6, 0))
+    def show_tab(self, index):
+        for i, frame in enumerate(self.tab_frames):
+            if i == index:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+        for i, btn in enumerate(self.tab_buttons):
+            btn.configure(fg=(ACCENT if i == index else MUTED),
+                          font=("Segoe UI", 10, "bold" if i == index else "normal"),
+                          highlightthickness=(1 if i == index else 0),
+                          highlightbackground=ACCENT)
 
+    # --- tab 1: nguồn + xuất
     def _build_source_tab(self, tab):
-        outer = ttk.Frame(tab, padding=10)
-        outer.pack(fill="both", expand=True)
-        host = ttk.Frame(outer)
-        host.pack(side="left", fill="both", expand=True)
-        side = ttk.Frame(outer)
-        side.pack(side="left", fill="both", expand=True, padx=(10, 0))
-        box = self.panel(host, "Nhạc (mỗi nhóm một thư mục)")
+        left = tk.Frame(tab, bg=WORKSPACE)
+        left.pack(side="left", fill="both", expand=True)
+        right = tk.Frame(tab, bg=WORKSPACE)
+        right.pack(side="left", fill="both", expand=True, padx=(14, 0))
+
+        # Kho nhạc
+        body = self.card(left, "Kho nhạc", "source")
+        self.button(body.head, "Quét lại", self.refresh_available, small=True).pack(side="right")
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=(0, 6))
+        self.lbl(row, "Chế độ tổ hợp", width=18).pack(side="left")
+        self.combo(row, self.v["mode"], list(MODES), width=16).pack(side="left")
+        head_row = tk.Frame(body, bg=CARD)
+        head_row.pack(fill="x")
+        self.lbl(head_row, "Nhóm", fg=HINT_TEXT, width=10).pack(side="left")
+        self.lbl(head_row, "Thư mục", fg=HINT_TEXT, width=30).pack(side="left")
+        self.lbl(head_row, "Có sẵn", fg=HINT_TEXT, width=6).pack(side="left", padx=(4, 0))
+        self.lbl(head_row, "Số bài", fg=HINT_TEXT).pack(side="left", padx=(6, 0))
+        self.avail_labels = []
         for i, name in enumerate(GROUPS):
-            row = ttk.Frame(box, style="Panel.TFrame")
+            row = tk.Frame(body, bg=CARD)
             row.pack(fill="x", pady=2)
-            ttk.Label(row, text=name, style="Hint.TLabel", width=12, anchor="w").pack(side="left")
-            ttk.Entry(row, textvariable=self.v[f"folder{i}"], width=52).pack(side="left", fill="x", expand=True)
+            self.lbl(row, name, width=10).pack(side="left")
+            self.entry(row, self.v[f"folder{i}"], width=30).pack(side="left", fill="x", expand=True)
 
             def pick(idx=i):
                 chosen = filedialog.askdirectory(title="Chọn thư mục nhạc")
                 if chosen:
                     self.v[f"folder{idx}"].set(chosen)
-            ttk.Button(row, text="…", width=3, command=pick).pack(side="left", padx=(6, 0))
-            ttk.Spinbox(row, from_=0, to=9999, textvariable=self.v[f"count{i}"], width=6).pack(side="left", padx=(6, 0))
+                    self.refresh_available()
+            self.button(row, "Chọn…", pick).pack(side="left", padx=(4, 0))
+            avail = tk.Label(row, text="0", bg=CARD, fg=MUTED, width=6, font=("Segoe UI", 9))
+            avail.pack(side="left")
+            self.avail_labels.append(avail)
+            self.spin(row, self.v[f"count{i}"], 0, 9999, width=5).pack(side="left", padx=(6, 0))
 
-        box2 = self.panel(host, "Video nền")
-        self.path_row(box2, "video", "Thư mục kho video", "Chọn kho video")
-        self.check_row(box2, "loop_single_video", "Loop 1 video (mỗi playlist 1 video riêng, lặp cho hết nhạc)")
-        self.check_row(box2, "trans_enabled", "Ghép nhiều clip có chuyển cảnh")
-        self.combo_row(box2, "trans_style", "Kiểu chuyển cảnh", list(ot.NAMES) + [ot.MIX_LABEL])
-        self.entry_row(box2, "trans_seconds", "Giây mỗi chỗ nối")
+        # Video nền
+        body = self.card(left, "Video nền", "video")
+        self.var_video_count = tk.StringVar(value="0 video")
+        tk.Label(body.head, textvariable=self.var_video_count, bg=CARD, fg=ACCENT,
+                 font=("Segoe UI", 9)).pack(side="right")
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Kho video", width=12).pack(side="left")
+        self.entry(row, self.v["video"], width=40).pack(side="left", fill="x", expand=True)
 
-        box3 = self.panel(side, "Playlist")
-        self.combo_row(box3, "mode", "Tổ hợp nhóm", list(MODES))
-        self.entry_row(box3, "playlists", "Số playlist")
-        self.entry_row(box3, "start", "Số thứ tự bắt đầu")
-        self.entry_row(box3, "name", "Tên playlist (tuỳ chọn)", width=30)
-        self.combo_row(box3, "duration_mode", "Chế độ thời lượng", ("Khoảng thời gian", "Theo số bài"))
-        self.entry_row(box3, "minimum", "Tối thiểu (giây)")
-        self.entry_row(box3, "maximum", "Tối đa (giây)")
-        self.check_row(box3, "unlimited_duration", "Tắt giới hạn thời lượng")
+        def pick_video():
+            chosen = filedialog.askdirectory(title="Chọn kho video")
+            if chosen:
+                self.v["video"].set(chosen)
+                self.refresh_available()
+        self.button(row, "Chọn…", pick_video).pack(side="left", padx=(4, 0))
+        self.check(body, self.v["loop_single_video"], "Loop 1 video").pack(anchor="w", pady=(4, 0))
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=(2, 0))
+        self.check(row, self.v["trans_enabled"], "Chuyển cảnh giữa các clip").pack(side="left")
+        self.combo(row, self.v["trans_style"], list(ot.NAMES) + [ot.MIX_LABEL], width=18).pack(
+            side="left", padx=(8, 0))
+        self.spin(row, self.v["trans_seconds"], 0.3, 1.5, width=5).pack(side="left", padx=(6, 0))
+        self.lbl(row, "giây").pack(side="left", padx=(4, 0))
+        self.lbl(body, "Ghép nhiều clip để đủ thời lượng nhạc.", fg=HINT_TEXT).pack(anchor="w", pady=(4, 0))
 
-        box4 = self.panel(side, "Xuất")
-        self.entry_row(box4, "fade", "Fade-out cuối (giây)")
-        self.combo_row(box4, "quality", "Chất lượng", list(QUALITY))
-        self.entry_row(box4, "video_bitrate", "Bitrate video (Mbps, trống = mặc định)")
-        self.combo_row(box4, "acceleration", "Tăng tốc mã hóa", ("CPU + GPU", "CPU"))
-        self.combo_row(box4, "output_format", "Định dạng đầu ra", FORMATS)
-        self.path_row(box4, "output", "Thư mục xuất", "Chọn thư mục xuất")
+        # Playlist
+        body = self.card(left, "Playlist", "playlist")
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        col = tk.Frame(row, bg=CARD)
+        col.pack(side="left", fill="x", expand=True)
+        self.lbl(col, "Tên playlist", fg=HINT_TEXT).pack(anchor="w")
+        self.entry(col, self.v["name"], width=28).pack(fill="x")
+        col2 = tk.Frame(row, bg=CARD)
+        col2.pack(side="left", padx=(10, 0))
+        self.lbl(col2, "Số playlist", fg=HINT_TEXT).pack(anchor="w")
+        self.spin(col2, self.v["playlists"], 1, 999, width=6).pack()
+        col3 = tk.Frame(row, bg=CARD)
+        col3.pack(side="left", padx=(10, 0))
+        self.lbl(col3, "STT bắt đầu", fg=HINT_TEXT).pack(anchor="w")
+        self.spin(col3, self.v["start"], 0, 9999, width=6).pack()
 
+        # Thời lượng và âm thanh
+        body = self.card(right, "Thời lượng và âm thanh", "time")
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x")
+        self.radio(row, self.v["duration_mode"], "Khoảng thời gian", "Khoảng thời gian").pack(side="left")
+        self.radio(row, self.v["duration_mode"], "Theo số bài", "Theo số bài").pack(side="left", padx=(12, 0))
+        self.check(body, self.v["unlimited_duration"], "Tắt giới hạn thời lượng").pack(anchor="w", pady=(4, 6))
+        grid = tk.Frame(body, bg=CARD)
+        grid.pack(fill="x")
+        for c, text in enumerate(("Giờ", "Phút", "Giây")):
+            self.lbl(grid, text, fg=HINT_TEXT).grid(row=0, column=c + 1, padx=4, pady=(0, 2))
+        for r, (tag, prefix) in enumerate((("Từ", "min"), ("Đến", "max")), start=1):
+            self.lbl(grid, tag).grid(row=r, column=0, sticky="w", padx=(0, 8))
+            for c, var in enumerate(self.tmin if prefix == "min" else self.tmax):
+                self.spin(grid, var, 0, (99 if c == 0 else 59), width=4).grid(
+                    row=r, column=c + 1, padx=4, pady=2)
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=(8, 0))
+        self.lbl(row, "Fade-out", width=12).pack(side="left")
+        self.spin(row, self.v["fade"], 0, 600, width=5).pack(side="left")
+        self.lbl(row, "giây").pack(side="left", padx=(4, 0))
+
+        # Xuất video
+        body = self.card(right, "Xuất video", "export")
+        self.var_quality_info = tk.StringVar(value="")
+        tk.Label(body, textvariable=self.var_quality_info, bg=CARD, fg=HINT_TEXT,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 4))
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Thư mục xuất", width=12).pack(side="left")
+        self.entry(row, self.v["output"], width=40).pack(side="left", fill="x", expand=True)
+
+        def pick_out():
+            chosen = filedialog.askdirectory(title="Chọn thư mục xuất")
+            if chosen:
+                self.v["output"].set(chosen)
+        self.button(row, "Chọn…", pick_out).pack(side="left", padx=(4, 0))
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Định dạng", width=12).pack(side="left")
+        self.combo(row, self.v["output_format"], FORMATS, width=15).pack(side="left")
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Xử lý", width=12).pack(side="left")
+        self.combo(row, self.v["acceleration"], ("CPU + GPU", "CPU"), width=12).pack(side="left")
+        self.lbl(row, "Chất lượng", width=10).pack(side="left", padx=(8, 0))
+        self.combo(row, self.v["quality"], list(QUALITY), width=10).pack(side="left")
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Bitrate (Mbps)", width=16).pack(side="left")
+        self.entry(row, self.v["video_bitrate"], width=8).pack(side="left")
+        self.lbl(row, "trống = theo chất lượng", fg=HINT_TEXT).pack(side="left", padx=(6, 0))
+
+    # --- tab 2: hiệu ứng
     def _build_effects_tab(self, tab):
-        outer = ttk.Frame(tab, padding=10)
-        outer.pack(fill="both", expand=True)
-        host = ttk.Frame(outer)
-        host.pack(side="left", fill="both", expand=True)
-        side = ttk.Frame(outer)
-        side.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        left = tk.Frame(tab, bg=WORKSPACE)
+        left.pack(side="left", fill="both", expand=True)
+        right = tk.Frame(tab, bg=WORKSPACE)
+        right.pack(side="left", fill="both", expand=True, padx=(14, 0))
 
-        box = self.panel(host, "Hiệu ứng nhạc")
-        self.check_row(box, "fx_enabled", "Bật hiệu ứng nhạc")
-        self.combo_row(box, "fx_choice", "Chọn hiệu ứng", [oe.RANDOM_LABEL] + list(oe.EFFECT_NAMES))
-        self.check_row(box, "fx_per_song", "Đổi hiệu ứng theo từng bài")
-        self.entry_row(box, "fx_opacity", "Độ đậm (5-100)")
+        body = self.card(left, "Hiệu ứng nhạc", "effect")
+        self.check(body, self.v["fx_enabled"], "Bật hiệu ứng nhạc").pack(anchor="w", pady=2)
+        self.field_row(body, "Chọn hiệu ứng", lambda r: self.combo(r, self.v["fx_choice"],
+                       [oe.RANDOM_LABEL] + list(oe.EFFECT_NAMES), width=22))
+        self.check(body, self.v["fx_per_song"], "Đổi hiệu ứng theo từng bài").pack(anchor="w", pady=2)
+        self.field_row(body, "Độ đậm (5–100)", lambda r: self.spin(r, self.v["fx_opacity"], 5, 100, width=5))
 
-        box = self.panel(side, "Sóng nhạc từ clip")
-        self.check_row(box, "cw_enabled", "Bật sóng nhạc từ clip")
-        self.entry_row(box, "cw_circle", "Cỡ vòng tròn (15-90 %)")
-        self.entry_row(box, "cw_line", "Cỡ sóng ngang (20-100 %)")
-        self.entry_row(box, "cw_opacity", "Độ đậm (5-100)")
-
-        box = self.panel(side, "Sound effect")
-        self.check_row(box, "sfx_enabled", "Bật sound effect")
-        row = ttk.Frame(box, style="Panel.TFrame")
-        row.pack(fill="x", pady=2)
-        ttk.Label(row, text="Kho âm thanh", style="Hint.TLabel", width=26, anchor="w").pack(side="left")
-        self.v["sfx_bank0"] = tk.BooleanVar(value=False)
-        ttk.Checkbutton(row, text="Lửa cháy", variable=self.v["sfx_bank0"],
-                        style="Panel.TCheckbutton").pack(side="left")
-        self.entry_row(box, "sfx_gain", "Gain (dB, -40..10)")
-
-        box = self.panel(host, "Khung máy quay live")
-        self.check_row(box, "cam_enabled", "Bật khung máy quay")
-        self.combo_row(box, "cam_style", "Kiểu khung", oc.CAM_STYLES)
-        row = ttk.Frame(box, style="Panel.TFrame")
-        row.pack(fill="x", pady=2)
-        ttk.Label(row, text="Thành phần", style="Hint.TLabel", width=26, anchor="w").pack(side="left")
+        body = self.card(left, "Khung máy quay live", "video")
+        self.check(body, self.v["cam_enabled"], "Bật khung máy quay").pack(anchor="w", pady=2)
+        self.field_row(body, "Kiểu khung", lambda r: self.combo(r, self.v["cam_style"],
+                       oc.CAM_STYLES, width=30))
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=4)
+        self.lbl(row, "Thành phần", width=18).pack(side="left", anchor="n")
+        parts = tk.Frame(row, bg=CARD)
+        parts.pack(side="left")
         self.cam_part_vars = {}
-        for part in oc.CAM_PARTS:
+        for k, part in enumerate(oc.CAM_PARTS):
             var = tk.BooleanVar(value=True)
             self.cam_part_vars[part] = var
-            ttk.Checkbutton(row, text=part, variable=var, style="Panel.TCheckbutton").pack(side="left", padx=2)
-        self.entry_row(box, "cam_label", "Nhãn chất lượng", width=20)
-        self.entry_row(box, "cam_iso", "ISO")
-        self.entry_row(box, "cam_f", "Khẩu độ F")
-        self.entry_row(box, "cam_speed", "Tốc độ màn trập")
-        self.entry_row(box, "cam_awb", "Cân bằng trắng")
+            self.check(parts, var, part).grid(row=k // 2, column=k % 2, sticky="w", padx=(0, 8))
+        self.field_row(body, "Nhãn chất lượng", lambda r: self.entry(r, self.v["cam_label"], width=20))
+        self.field_row(body, "ISO", lambda r: self.entry(r, self.v["cam_iso"], width=8))
+        self.field_row(body, "Khẩu độ F", lambda r: self.entry(r, self.v["cam_f"], width=8))
+        self.field_row(body, "Tốc độ màn trập", lambda r: self.entry(r, self.v["cam_speed"], width=8))
+        self.field_row(body, "Cân bằng trắng", lambda r: self.entry(r, self.v["cam_awb"], width=8))
 
-        box = self.panel(side, "Nút kêu gọi")
-        self.check_row(box, "cta_enabled", "Bật nút kêu gọi")
+        body = self.card(right, "Sóng nhạc từ clip", "effect")
+        self.check(body, self.v["cw_enabled"], "Bật sóng nhạc từ clip").pack(anchor="w", pady=2)
+        self.field_row(body, "Cỡ vòng tròn (15–90 %)", lambda r: self.spin(r, self.v["cw_circle"], 15, 90))
+        self.field_row(body, "Cỡ sóng ngang (20–100 %)", lambda r: self.spin(r, self.v["cw_line"], 20, 100))
+        self.field_row(body, "Độ đậm (5–100)", lambda r: self.spin(r, self.v["cw_opacity"], 5, 100))
+
+        body = self.card(right, "Sound effect", "effect")
+        self.check(body, self.v["sfx_enabled"], "Bật sound effect").pack(anchor="w", pady=2)
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Kho âm thanh", width=18).pack(side="left")
+        self.v["sfx_bank0"] = tk.BooleanVar(value=False)
+        self.check(row, self.v["sfx_bank0"], osf.BANK_NAMES[0]).pack(side="left")
+        self.field_row(body, "Gain (dB, -40..10)", lambda r: self.spin(r, self.v["sfx_gain"], -40, 10))
+
+        body = self.card(right, "Nút kêu gọi", "playlist")
+        self.check(body, self.v["cta_enabled"], "Bật nút kêu gọi").pack(anchor="w", pady=2)
         self.cta_btn_vars = {}
         for name in ob.CTA_NAMES:
             var = tk.BooleanVar(value=name == ob.CTA_NAMES[0])
             self.cta_btn_vars[name] = var
-            ttk.Checkbutton(box, text=name, variable=var, style="Panel.TCheckbutton").pack(anchor="w")
-        self.combo_row(box, "cta_corner", "Góc hiển thị", ob.CTA_CORNERS)
-        self.entry_row(box, "cta_min", "Cách nhau tối thiểu (phút)")
-        self.entry_row(box, "cta_max", "Cách nhau tối đa (phút)")
+            self.check(body, var, name).pack(anchor="w")
+        self.field_row(body, "Góc hiển thị", lambda r: self.combo(r, self.v["cta_corner"],
+                       ob.CTA_CORNERS, width=16))
+        self.field_row(body, "Cách nhau tối thiểu (phút)", lambda r: self.spin(r, self.v["cta_min"], 0.05, 600))
+        self.field_row(body, "Cách nhau tối đa (phút)", lambda r: self.spin(r, self.v["cta_max"], 0.05, 600))
 
+    # --- tab 3: lyric
     def _build_lyric_tab(self, tab):
-        host = ttk.Frame(tab, padding=10)
-        host.pack(fill="both", expand=True)
-        left = ttk.Frame(host)
+        left = tk.Frame(tab, bg=WORKSPACE)
         left.pack(side="left", fill="both", expand=True)
-        right = ttk.Frame(host)
-        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        right = tk.Frame(tab, bg=WORKSPACE)
+        right.pack(side="left", fill="both", expand=True, padx=(14, 0))
 
-        box = self.panel(left, "Lyric (.lrc / .srt, tên file trùng tên bài)")
-        self.check_row(box, "lyr_enabled", "Bật lyric")
-        self.path_row(box, "lyr_folder", "Thư mục lyric", "Chọn thư mục lyric")
-        self.entry_row(box, "lyr_font", "Font (tên họ font)", width=24)
-        self.path_row(box, "lyr_font_file", "Hoặc file font .ttf", "Chọn file font")
-        self.combo_row(box, "lyr_size", "Cỡ chữ", oly.SIZE_NAMES)
-        self.entry_row(box, "lyr_custom", "Cỡ tự nhập (% chiều cao)")
-        self.combo_row(box, "lyr_pos", "Vị trí", list(oly.POSITIONS))
-        self.entry_row(box, "lyr_x", "X (%)")
-        self.entry_row(box, "lyr_y", "Y (%)")
-        self.combo_row(box, "lyr_color", "Màu chữ", [c[0] for c in oly.COLORS])
-        self.combo_row(box, "lyr_style", "Kiểu chữ", oly.STYLE_NAMES)
+        body = self.card(left, "Lyric (.lrc / .srt, tên file trùng tên bài)", "playlist")
+        self.check(body, self.v["lyr_enabled"], "Bật lyric").pack(anchor="w", pady=2)
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Thư mục lyric", width=16).pack(side="left")
+        self.entry(row, self.v["lyr_folder"], width=30).pack(side="left", fill="x", expand=True)
 
-        box2 = self.panel(right, "Xem trước 16:9")
-        self.preview = tk.Canvas(box2, width=520, height=292, bg="#303444", highlightthickness=0)
+        def pick_lyric():
+            chosen = filedialog.askdirectory(title="Chọn thư mục lyric")
+            if chosen:
+                self.v["lyr_folder"].set(chosen)
+        self.button(row, "Chọn…", pick_lyric).pack(side="left", padx=(4, 0))
+        self.field_row(body, "Font (tên họ font)", lambda r: self.entry(r, self.v["lyr_font"], width=20))
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Hoặc file font .ttf", width=16).pack(side="left")
+        self.entry(row, self.v["lyr_font_file"], width=30).pack(side="left", fill="x", expand=True)
+
+        def pick_font():
+            chosen = filedialog.askopenfilename(title="Chọn file font",
+                                                filetypes=[("Font", "*.ttf *.otf"), ("Tất cả", "*.*")])
+            if chosen:
+                self.v["lyr_font_file"].set(chosen)
+        self.button(row, "Chọn…", pick_font).pack(side="left", padx=(4, 0))
+        self.field_row(body, "Cỡ chữ", lambda r: self.combo(r, self.v["lyr_size"], oly.SIZE_NAMES, width=12))
+        self.field_row(body, "Cỡ tự nhập (% chiều cao)", lambda r: self.entry(r, self.v["lyr_custom"], width=8))
+        self.field_row(body, "Vị trí", lambda r: self.combo(r, self.v["lyr_pos"], list(oly.POSITIONS), width=12))
+        self.field_row(body, "X (%)", lambda r: self.entry(r, self.v["lyr_x"], width=8))
+        self.field_row(body, "Y (%)", lambda r: self.entry(r, self.v["lyr_y"], width=8))
+        self.field_row(body, "Màu chữ", lambda r: self.combo(r, self.v["lyr_color"],
+                       [c[0] for c in oly.COLORS], width=14))
+        self.field_row(body, "Kiểu chữ", lambda r: self.combo(r, self.v["lyr_style"], oly.STYLE_NAMES, width=14))
+
+        body = self.card(right, "Xem trước 16:9", "video")
+        self.preview = tk.Canvas(body, width=520, height=292, bg="#303444", highlightthickness=0)
         self.preview.pack()
         self.preview.bind("<Button-1>", self._preview_click)
         self.preview.bind("<B1-Motion>", self._preview_drag)
-        ttk.Label(box2, text="Bấm hoặc kéo vào khung để đặt vị trí chữ (chế độ Tự chọn).",
-                  style="Hint.TLabel", wraplength=520).pack(anchor="w", pady=(6, 0))
+        tk.Label(body, text="Bấm hoặc kéo vào khung để đặt vị trí chữ (chế độ Tự chọn).", bg=CARD,
+                 fg=HINT_TEXT, font=("Segoe UI", 9), wraplength=520, justify="left").pack(
+            anchor="w", pady=(6, 0))
         self._preview_photo = None
+
+    # --- tiện ích giao diện
+    def refresh_available(self):
+        for i in range(4):
+            folder = self.v[f"folder{i}"].get().strip()
+            self.avail_labels[i].configure(text=str(len(scan(folder, MUSIC)) if folder else 0))
+        video = self.v["video"].get().strip()
+        count = len(scan(video, VIDEO)) if video else 0
+        self.var_video_count.set(f"{count} video")
+        self.refresh_summary()
+
+    def refresh_summary(self):
+        try:
+            cfg = self.config_values()
+            parts = [f"Tóm tắt: {cfg['output_format']} {cfg['quality']}"]
+            if cfg["loop_single_video"]:
+                parts.append("Loop 1 video")
+            if cfg["trans_enabled"]:
+                parts.append("chuyển cảnh")
+            overlays = [n for n, on in (("hiệu ứng nhạc", cfg["fx_enabled"]), ("sóng nhạc", cfg["cw_enabled"]),
+                                        ("khung máy quay", cfg["cam_enabled"]), ("nút kêu gọi", cfg["cta_enabled"]),
+                                        ("lyric", cfg["lyr_enabled"]), ("sound effect", cfg["sfx_enabled"])) if on]
+            parts.append(("lớp phủ: " + ", ".join(overlays)) if overlays else "chưa bật lớp phủ")
+            self.var_summary.set("  ·  ".join(parts))
+            q = quality_spec(cfg)
+            self.var_quality_info.set(f"{q['width']}x{q['height']} · 30 fps · H.264 High/{q['level']} · CBR")
+        except (ValueError, KeyError, tk.TclError):
+            pass
+
+    def show_license(self):
+        claims = require_license(self, HOME)
+        if claims:
+            self.title(license_title(claims))
+            messagebox.showinfo(APP, "Bản quyền hợp lệ.")
 
     # --- lyric preview
     def _preview_click(self, event):
@@ -1285,6 +1509,16 @@ class App(tk.Tk):
             pass
 
     # --- cấu hình
+    @staticmethod
+    def _hms(group):
+        try:
+            h, m, sec = (int(float(g.get() or 0)) for g in group)
+        except ValueError:
+            raise ValueError("Thời lượng: giờ/phút/giây phải là số.")
+        if h < 0 or not (0 <= m <= 59) or not (0 <= sec <= 59):
+            raise ValueError("Giờ phải ≥ 0; phút và giây phải từ 0 đến 59.")
+        return h * 3600 + m * 60 + sec
+
     def config_values(self):
         folders = [self.v[f"folder{i}"].get().strip() for i in range(4)]
         counts = [int(self.v[f"count{i}"].get() or 0) for i in range(4)]
@@ -1301,8 +1535,8 @@ class App(tk.Tk):
             start=int(self.v["start"].get() or 1),
             name=self.v["name"].get().strip(),
             duration_mode="time" if self.v["duration_mode"].get() == "Khoảng thời gian" else "songs",
-            minimum=float(str(self.v["minimum"].get()).replace(",", ".") or 0),
-            maximum=float(str(self.v["maximum"].get()).replace(",", ".") or 0),
+            minimum=float(self._hms(self.tmin)),
+            maximum=float(self._hms(self.tmax)),
             fade=float(str(self.v["fade"].get() or 0).replace(",", ".")),
             quality=self.v["quality"].get(), video_bitrate=self.v["video_bitrate"].get().strip(),
             acceleration=self.v["acceleration"].get(),
@@ -1352,6 +1586,18 @@ class App(tk.Tk):
                     var.set(data[key])
                 except (tk.TclError, ValueError):
                     pass
+        self._set_hms(self.tmin, data.get("minimum", self.DEFAULTS["minimum"]))
+        self._set_hms(self.tmax, data.get("maximum", self.DEFAULTS["maximum"]))
+        self.refresh_available()
+
+    def _set_hms(self, group, seconds):
+        try:
+            seconds = int(round(float(seconds)))
+        except (TypeError, ValueError):
+            return
+        group[0].set(str(seconds // 3600))
+        group[1].set(str(seconds % 3600 // 60))
+        group[2].set(str(seconds % 60))
 
     def save_settings(self, cfg):
         data = read_json(self.home / "settings.json", {})
@@ -1372,6 +1618,7 @@ class App(tk.Tk):
         self.var_progress.set(0.0)
         self.var_log.set("")
         self.render_clock = time.monotonic()
+        self.var_clock.set("Đã chạy: 00:00:00  ·  Còn khoảng: --:--:--")
         renderer = Renderer(emit=lambda **kw: self.queue.put(("update", kw)), cancel=self.cancel_event)
 
         def work():
@@ -1386,6 +1633,15 @@ class App(tk.Tk):
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
 
+    def _tick_clock(self, progress):
+        elapsed = max(0.0, time.monotonic() - (self.render_clock or time.monotonic()))
+        if progress > 0.02 and elapsed > 2:
+            remaining = elapsed / progress * (1 - progress)
+            tail = f"Còn khoảng: {stamp(remaining)}"
+        else:
+            tail = "Còn khoảng: --:--:--"
+        self.var_clock.set(f"Đã chạy: {stamp(elapsed)}  ·  {tail}")
+
     def cancel(self):
         self.cancel_event.set()
         self.var_status.set("Đang hủy…")
@@ -1398,7 +1654,9 @@ class App(tk.Tk):
                     if "status" in payload:
                         self.var_status.set(str(payload["status"]))
                     if "progress" in payload:
-                        self.var_progress.set(max(0.0, min(1.0, float(payload["progress"]))))
+                        progress = max(0.0, min(1.0, float(payload["progress"])))
+                        self.var_progress.set(progress)
+                        self._tick_clock(progress)
                 elif kind in ("done", "cancelled"):
                     self.btn_start.configure(state="normal")
                     self.btn_cancel.configure(state="disabled")
