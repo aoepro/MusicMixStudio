@@ -1,5 +1,5 @@
 #define MyAppName "MusicMix Studio"
-#define MyAppVersion "1.4.3"
+#define MyAppVersion "1.4.4"
 #define MyAppPublisher "MusicMix Studio"
 #define MyAppExeName "MusicMix Studio.exe"
 

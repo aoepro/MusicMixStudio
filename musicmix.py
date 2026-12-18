@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -220,7 +220,8 @@ def balanced(files, count, history, excluded=()):
     """Chọn `count` file, ưu tiên file ít dùng / lâu chưa dùng theo history."""
     skip = {str(p).casefold() for p in excluded}
     pool = [p for p in files if str(p).casefold() not in skip]
-    pool.sort(key=lambda p: (history.get(_key(p), 0), str(p).casefold()))
+    pool.sort(key=lambda p: (history.get(_key(p)) if isinstance(history.get(_key(p)), int) else 0,
+                             str(p).casefold()))
     return pool[:max(0, min(count, len(pool)))]
 
 
@@ -230,7 +231,8 @@ def _key(path):
 
 def mark(files, history):
     for p in files:
-        history[_key(p)] = history.get(_key(p), 0) + 1
+        current = history.get(_key(p))
+        history[_key(p)] = (current if isinstance(current, int) else 0) + 1
 
 
 def stamp(seconds):
@@ -722,10 +724,10 @@ class Renderer:
         return self.gpu_available()
 
     def _paths(self, out, number, cfg):
+        """Tên file như bản gốc: '<STT> - <tên>', STT không đệm số 0."""
         start = int(cfg.get("start") or 1)
         name = (cfg.get("name") or "").strip()
-        base = f"{start + number:02d}" + (f" - {name}" if name else "")
-        return base
+        return f"{start + number} - {name}"
 
     def _render(self, cfg):
         for tool in ("ffmpeg", "ffprobe"):
@@ -756,7 +758,10 @@ class Renderer:
         self.emit(status="Đang kiểm tra nhạc…", progress=0.0)
         for pi in range(playlists):
             self.check_cancel()
-            base = self._paths(out, pi, cfg)
+            if cfg.get("loop_single_video"):
+                base = Path(videos[pi]).stem
+            else:
+                base = self._paths(out, pi, cfg)
             out_path = out / (base + ".mp4")
             if out_path.exists():
                 raise ValueError(f"Tên đầu ra đã tồn tại: {out_path.name}. Hãy đổi STT hoặc tên playlist.")
@@ -963,7 +968,7 @@ class App(tk.Tk):
         "video": "", "output": "", "output_format": FORMAT_MP4, "mode": "1 tổ hợp",
         "loop_single_video": False, "trans_enabled": False,
         "trans_seconds": str(ot.DEFAULT_SECONDS), "trans_style": ot.MIX_LABEL,
-        "playlists": 1, "start": 1, "name": "", "duration_mode": "Khoảng thời gian",
+        "playlists": 1, "start": 1, "name": "Playlist", "duration_mode": "Khoảng thời gian",
         "minimum": "600", "maximum": "900", "fade": "2", "quality": DEFAULT_QUALITY,
         "video_bitrate": "", "acceleration": "CPU + GPU",
         "fx_enabled": False, "fx_choice": oe.RANDOM_LABEL, "fx_pool": list(oe.EFFECT_NAMES),
@@ -1461,7 +1466,7 @@ def _selftest_render(root):
         "folders": [str(music), "", "", ""], "counts": [1, 0, 0, 0],
         "video": str(video), "output": str(root / "out"), "output_format": FORMAT_MP4,
         "mode": "1 tổ hợp", "loop_single_video": True, "trans_enabled": False,
-        "trans_seconds": 0.8, "trans_style": "Mờ chồng", "playlists": 1, "start": 1, "name": "",
+        "trans_seconds": 0.8, "trans_style": "Mờ chồng", "playlists": 1, "start": 1, "name": "Playlist",
         "duration_mode": "time", "minimum": 6, "maximum": 6, "fade": 1,
         "quality": "720p30", "video_bitrate": "", "acceleration": "CPU",
         "fx_enabled": True, "fx_choice": oe.EFFECT_NAMES[0], "fx_pool": [oe.EFFECT_NAMES[0]],
