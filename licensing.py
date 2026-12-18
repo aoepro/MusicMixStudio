@@ -17,7 +17,11 @@ from pathlib import Path
 
 SALT = b"MusicMixStudio|activation|v1"
 ROUNDS = 200000
-CODE_HASH = "875ebf03d237b6eef1c1876ea6762ace9a6947710c87714f3b6f67ac4ce3480f"
+CODE_HASHES = (
+    "875ebf03d237b6eef1c1876ea6762ace9a6947710c87714f3b6f67ac4ce3480f",  # mã cố định của bản gốc
+    "7400735a3a1801267da8a3264b18de82e2764e9dbef5cc4aa9f3e015744798ca",  # mã nội bộ (build/cài tự kích hoạt)
+)
+CODE_HASH = CODE_HASHES[0]
 
 
 def normalize(code):
@@ -85,7 +89,7 @@ def _verify_online(token):
 
 def verify(token):
     token = normalize(token)
-    if CODE_HASH and hmac.compare_digest(hash_code(token), CODE_HASH):
+    if any(hmac.compare_digest(hash_code(token), h) for h in CODE_HASHES if h):
         return dict(ok=True, customer="", expires=None, is_lifetime=True)
     return _verify_online(token)
 

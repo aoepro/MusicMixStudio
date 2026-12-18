@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.8"
+VERSION = "1.4.9"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -1827,6 +1827,15 @@ def _selftest():
         except Exception as exc:  # noqa: BLE001
             lines.append(f"RENDER FAIL {type(exc).__name__}: {exc}")
             lines.append(traceback.format_exc()[-800:])
+    key_file = HOME / "license.key"
+    if key_file.exists():
+        try:
+            claims = verify(key_file.read_text(encoding="utf-8").strip())
+            lines.append(f"LICENSE OK lifetime={claims.get('is_lifetime')} expires={claims.get('expires')}")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"LICENSE FAIL {type(exc).__name__}: {exc}")
+    else:
+        lines.append("LICENSE MISSING " + str(key_file))
     out.write_text("\n".join(lines), encoding="utf-8")
 
 
