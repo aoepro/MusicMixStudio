@@ -393,13 +393,22 @@ def ass_filter(ass_path, fonts_dir):
     return f"ass=filename={filter_path(ass_path)}:fontsdir={filter_path(fonts_dir)}"
 
 
+_FALLBACK_FONT_FILES = (
+    r"C:\Windows\Fonts\segoeui.ttf",
+    r"C:\Windows\Fonts\arial.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+)
+
+
 def _pil_font(font_path, size):
+    """Font PIL cho khung xem trước; luôn nhắm tới font có dấu tiếng Việt."""
     from PIL import ImageFont
-    if font_path:
+    for cand in ([font_path] if font_path else []) + list(_FALLBACK_FONT_FILES):
         try:
-            return ImageFont.truetype(str(font_path), size)
-        except OSError:
-            pass
+            return ImageFont.truetype(str(cand), size)
+        except (OSError, TypeError, ValueError):
+            continue
     return ImageFont.load_default()
 
 

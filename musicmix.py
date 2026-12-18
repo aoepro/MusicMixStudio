@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.9"
+VERSION = "1.4.10"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -1517,8 +1517,14 @@ class App(tk.Tk):
             from PIL import ImageTk
             size_pct = oly.size_percent(self.v["lyr_size"].get(), self.v["lyr_custom"].get())
             color = dict(oly.COLORS).get(self.v["lyr_color"].get(), oly.DEFAULT_COLOR)
+            font_file = (self.v["lyr_font_file"].get() or "").strip()
+            if not font_file:
+                try:
+                    font_file = oly.regular_font_file(self.v["lyr_font"].get().strip()) or ""
+                except Exception:  # noqa: BLE001
+                    font_file = ""
             layer = oly.preview_layer(
-                520, 292, (self.v["lyr_font_file"].get() or "").strip() or None, color,
+                520, 292, font_file or None, color,
                 self.v["lyr_style"].get(), size_pct, self.v["lyr_pos"].get(),
                 float(self.v["lyr_x"].get() or 50), float(self.v["lyr_y"].get() or 90),
                 oly.PREVIEW_TEXT,
