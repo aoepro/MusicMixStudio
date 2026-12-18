@@ -1,0 +1,18 @@
+effects/  - 10 clip DAEDAL Bokeh & Particles Pack (https://daedal.art/resources/bokeh-and-particles-pack), CC0 1.0.
+            Nén lại từ 4K xuống 1080p (x264 crf 18). Cho phép dùng thương mại và phát lại.
+cta/      - Nút Like/Share/Subscribe/Chuông tách nền xanh từ video YouTube "Like Comment Share Subscribe Bell Green Screen
+            with Sound Effects" (kênh GreenX AI, id uWMgRzs99eY); nút Follow tách từ video "Facebook Like and Follow Animated
+            button Green screen" (kênh Pixacre Media, id Pmx2oUr_S9g). Giấy phép chưa xác minh: video ghi "no copyright"
+            nhưng không có điều khoản viết cho phép phát lại. Đăng quyết định dùng (06/12/2026). Nếu bị khiếu nại thì thay
+            bằng clip khác hoặc bản tự làm.
+camera/   - 8 khung máy quay tách nền từ video YouTube (giấy phép chưa xác minh, Đăng quyết định dùng 06/12/2026):
+            cam1 Pydb810s9Kk (Found Green Screens), cam2 Ysyps31ndws (Azent), cam3 nrQ4oqWNIQw (MyVid2u, có thanh âm lượng),
+            cam4 EmX4MepNOz4 (Enchanted Studios), cam5 TYZpG0j76ng (Sound Video Effect), cam6 1H5luFrYJ5I (OliverVisualFX),
+            cam7 22WS6MQxowg (sithum kavinda), cam8 Xt5Vs3MMTJc (Rajat Kashyap, nền đen, tách theo độ sáng).
+            Tách nền bằng colorkey 0.14 + despill. Mỗi clip 8,5–17 giây, app lặp cho đủ thời lượng video.
+effects/  - 8 clip thêm (flare_*.mp4, leak_*.mp4) từ DAEDAL Optical Flares & Light FX Pack và Light Leaks & Burns Pack
+            (https://daedal.art/resources/optical-flares-and-light-fx-pack , https://daedal.art/resources/light-leaks-and-burns-pack), CC0 1.0.
+            Nén lại 1080p24 H.264 từ bản 4K gốc.
+cta/set_a.webm - Bộ nút 1: cắt từ YouTube QZQY6TCu6_g (5,1–11,4 s), tách nền xanh. Giấy phép CHƯA xác minh (kênh tự ghi "no copyright"). Đăng quyết định dùng.
+cta/set_b.webm - Bộ nút 2: cắt từ YouTube wAhpkm73PLs (0,1–11,9 s), tách nền xanh. Giấy phép CHƯA xác minh. Đăng quyết định dùng.
+cta/set_c.webm - Bộ nút 3: cắt từ YouTube EBM_mAC4jC4 (0,5–7,8 s), tách nền xanh. Giấy phép CHƯA xác minh. Đăng quyết định dùng.

@@ -1,0 +1,1524 @@
+"""MusicMix Studio — trộn nhạc + kho video nền thành video YouTube (MP4) hoặc file MP3.
+
+Kiến trúc:
+  * Renderer: dựng filter_complex 1 lượt bằng FFmpeg (nền + chuyển cảnh + lớp phủ + tiếng).
+  * App: Tkinter 3 tab (Nguồn + xuất / Hiệu ứng / Lyric), lưu cấu hình ở %LOCALAPPDATA%\\MusicMixStudio.
+"""
+import copy
+import json
+import math
+import os
+import queue
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, colorchooser, ttk
+
+import licensing
+import overlay_blocks as ob
+import overlay_camera as oc
+import overlay_clipwave as ocw
+import overlay_effects as oe
+import overlay_lyrics as oly
+import overlay_sfx as osf
+import overlay_transitions as ot
+from licensing import require_license, verify
+from ui_icons import create_icons
+
+APP = "MusicMix Studio"
+VERSION = "1.4.3"
+UPDATE_REPO = "aoepro/MusicMixStudio"
+SETUP_NAME = "MusicMix-Studio-Setup.exe"
+
+QUALITY = {
+    "720p30": {"width": 1280, "height": 720, "bitrate": 6, "level": "4.0", "level_code": 40},
+    "1080p30": {"width": 1920, "height": 1080, "bitrate": 10, "level": "4.1", "level_code": 41},
+    "1440p30": {"width": 2560, "height": 1440, "bitrate": 20, "level": "5.0", "level_code": 50},
+    "4K30": {"width": 3840, "height": 2160, "bitrate": 35, "level": "5.1", "level_code": 51},
+}
+DEFAULT_QUALITY = "1080p30"
+HOME = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "MusicMixStudio"
+MUSIC = frozenset({".m4a", ".aac", ".ogg", ".opus", ".mp3", ".flac", ".wav", ".wma"})
+VIDEO = frozenset({".m4v", ".mp4", ".avi", ".mov", ".webm", ".mkv", ".mts"})
+FORMAT_MP4 = "Video MP4"
+FORMAT_MP3 = "Chỉ nhạc MP3"
+FORMATS = (FORMAT_MP4, FORMAT_MP3)
+MP3_BITRATE = "320k"
+GROUPS = ("Siêu hay", "Hay", "Kho nhạc", "Kho")
+MODES = {"1 tổ hợp": [0], "2 tổ hợp": [0, 1], "3 tổ hợp": [0, 1, 2], "4 tổ hợp": [0, 1, 2, 3]}
+
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+FLAGS = CREATE_NO_WINDOW
+
+WORKSPACE = "#16171b"
+PANEL = "#212328"
+FIELD = "#181a1e"
+TEXT = "#f0f2f5"
+MUTED = "#b4bbc6"
+ACCENT = "#82dfc0"
+ERROR = "#ffac9e"
+BORDER = "#373b45"
+CONTROL_BORDER = "#656d7c"
+
+
+# --------------------------------------------------------------------------- helpers
+def quality_spec(cfg):
+    return QUALITY.get(cfg.get("quality"), QUALITY[DEFAULT_QUALITY])
+
+
+def media_tool(name):
+    if getattr(sys, "frozen", False):
+        p = Path(sys.executable).parent / "tools" / (name + (".exe" if os.name == "nt" else ""))
+        if p.is_file():
+            return str(p)
+    found = shutil.which(name)
+    return found or name
+
+
+def video_bitrate(cfg):
+    raw = str(cfg.get("video_bitrate", "")).strip()
+    if raw == "":
+        return int(quality_spec(cfg)["bitrate"] * 1_000_000)
+    try:
+        mbps = float(raw.replace(",", "."))
+    except (TypeError, ValueError):
+        raise ValueError("Bitrate video phải là số, đơn vị Mbps.")
+    if not math.isfinite(mbps) or not (0.1 <= mbps <= 62.5):
+        raise ValueError("Bitrate video phải từ 0.1 đến 62.5 Mbps để giữ H.264 High/4.1.")
+    return int(round(mbps * 1_000_000))
+
+
+def video_encoding(cfg, gpu):
+    bitrate = video_bitrate(cfg)
+    common = [
+        "-profile:v", "high", "-level:v", quality_spec(cfg)["level"], "-pix_fmt", "yuv420p",
+        "-b:v", str(bitrate), "-minrate", str(bitrate), "-maxrate", str(bitrate),
+        "-bufsize", str(min(bitrate * 2, 62_500_000)),
+        "-g", "15", "-bf", "3", "-force_key_frames", "expr:gte(t,n_forced*0.5)",
+        "-flags", "+cgop", "-r", "30", "-fps_mode", "cfr", "-enc_time_base", "1:30",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+        "-color_range", "tv", "-field_order", "progressive",
+    ]
+    if gpu:
+        return [
+            "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "cbr",
+            "-multipass", "qres", "-spatial-aq", "1", "-temporal-aq", "0",
+            "-rc-lookahead", "20", "-no-scenecut", "1", "-strict_gop", "1", "-forced-idr", "1",
+        ] + common
+    return [
+        "-c:v", "libx264", "-preset", "veryfast", "-refs", "3",
+        "-x264-params",
+        "nal-hrd=cbr:filler=1:force-cfr=1:keyint=15:min-keyint=15:scenecut=0:open-gop=0",
+    ] + common
+
+
+def machine_summary():
+    parts = [f"Hệ điều hành: {os.name} {sys.platform}"]
+    cpu = os.environ.get("PROCESSOR_IDENTIFIER", "")
+    if cpu:
+        parts.append(f"CPU: {cpu}")
+    parts.append(f"Số luồng: {os.cpu_count() or 1}")
+    return " | ".join(parts)
+
+
+def sfx_gain(text):
+    try:
+        value = float(str(text).replace(",", "."))
+    except ValueError:
+        raise ValueError("Sound effect: gain phải là số (dB).")
+    if not (osf.MIN_GAIN_DB <= value <= osf.MAX_GAIN_DB):
+        raise ValueError(f"Sound effect: gain phải từ {osf.MIN_GAIN_DB:g} đến {osf.MAX_GAIN_DB:g} dB.")
+    return value
+
+
+def fx_percent(text):
+    try:
+        value = float(str(text).replace(",", "."))
+    except ValueError:
+        raise ValueError("Hiệu ứng nhạc: độ đậm phải là số từ 5 đến 100.")
+    if not (5 <= value <= 100):
+        raise ValueError("Hiệu ứng nhạc: độ đậm phải là số từ 5 đến 100.")
+    return value
+
+
+def viz_number(text, low, high, message):
+    try:
+        value = int(str(text).strip())
+    except ValueError:
+        raise ValueError(message)
+    if not (low <= value <= high):
+        raise ValueError(message)
+    return value
+
+
+def cta_minutes(text):
+    try:
+        value = float(str(text).replace(",", "."))
+    except ValueError:
+        raise ValueError("Nút kêu gọi: khoảng thời gian phải là số phút.")
+    if value <= 0:
+        raise ValueError("Nút kêu gọi: khoảng thời gian phải là số phút.")
+    return value
+
+
+def read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return copy.deepcopy(default)
+
+
+def save_json(path, value):
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def scan(folder, extensions):
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    return sorted(
+        (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in extensions),
+        key=lambda p: p.name.casefold(),
+    )
+
+
+def transition_seconds(text):
+    try:
+        value = float(str(text).replace(",", "."))
+    except ValueError:
+        raise ValueError("Chuyển cảnh: thời lượng phải là số giây.")
+    if not (ot.MIN_SECONDS <= value <= ot.MAX_SECONDS):
+        raise ValueError(f"Chuyển cảnh: thời lượng từ {ot.MIN_SECONDS:g} đến {ot.MAX_SECONDS:g} giây.")
+    return value
+
+
+def video_sources(folder, loop_single_video):
+    files = scan(folder, VIDEO)
+    return files
+
+
+def loop_shortage(available, requested):
+    return max(0, requested - available)
+
+
+def balanced(files, count, history, excluded=()):
+    """Chọn `count` file, ưu tiên file ít dùng / lâu chưa dùng theo history."""
+    skip = {str(p).casefold() for p in excluded}
+    pool = [p for p in files if str(p).casefold() not in skip]
+    pool.sort(key=lambda p: (history.get(_key(p), 0), str(p).casefold()))
+    return pool[:max(0, min(count, len(pool)))]
+
+
+def _key(path):
+    return str(Path(path)).casefold()
+
+
+def mark(files, history):
+    for p in files:
+        history[_key(p)] = history.get(_key(p), 0) + 1
+
+
+def stamp(seconds):
+    seconds = max(0, int(round(seconds)))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def version_tuple(text):
+    return tuple(int(x) for x in re.findall(r"\d+", str(text))[:3])
+
+
+def license_title(claims):
+    if not claims:
+        return APP
+    if claims.get("is_lifetime"):
+        return f"{APP} • Vĩnh viễn"
+    return f"{APP} • {claims.get('customer') or 'Bản quyền'}"
+
+
+class Cancelled(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- Renderer
+class Renderer:
+    def __init__(self, emit=None, cancel=None):
+        self.emit = emit or (lambda **kw: None)
+        self.cancel = cancel or threading.Event()
+        self.streams = {}
+        self.width = 1920
+        self.height = 1080
+        self.ffmpeg_exe = media_tool("ffmpeg")
+        self.ffprobe_exe = media_tool("ffprobe")
+
+    # --- tiện ích
+    def legacy_ffmpeg(self):
+        """FFmpeg < 5 không có -fps_mode/-enc_time_base (máy test cũ); bản phát hành dùng FFmpeg mới."""
+        if getattr(self, "_legacy", None) is None:
+            try:
+                out = subprocess.run([self.ffmpeg_exe, "-version"], capture_output=True,
+                                     creationflags=FLAGS, timeout=20).stdout.decode("utf-8", "replace")
+                found = re.search(r"ffmpeg version (\d+)", out)
+                self._legacy = bool(found) and int(found.group(1)) < 5
+            except (OSError, subprocess.TimeoutExpired):
+                self._legacy = False
+        return self._legacy
+
+    def check_cancel(self):
+        if self.cancel.is_set():
+            raise Cancelled()
+
+    def run(self, args, timeout=90):
+        result = subprocess.run(args, capture_output=True, creationflags=FLAGS, timeout=timeout)
+        return result
+
+    def ffmpeg(self, args, timeout=None):
+        return self.run([self.ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + args,
+                        timeout=timeout)
+
+    def duration(self, path):
+        try:
+            out = subprocess.run(
+                [self.ffprobe_exe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=nw=1:nk=1", str(path)],
+                capture_output=True, creationflags=FLAGS, timeout=30,
+            )
+            return float(out.stdout.decode("utf-8", "replace").strip() or 0)
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            return 0.0
+
+    def stream(self, path):
+        key = str(path)
+        if key not in self.streams:
+            result = subprocess.run(
+                [self.ffprobe_exe, "-v", "error", "-select_streams", "v:0", "-show_streams",
+                 "-of", "json", key],
+                capture_output=True, creationflags=FLAGS, timeout=30,
+            )
+            try:
+                self.streams[key] = json.loads(result.stdout)["streams"][0]
+            except (ValueError, KeyError, IndexError):
+                raise ValueError("Không đọc được thông tin video: " + Path(path).name)
+        return self.streams[key]
+
+    def video_filter(self, path):
+        """Chuỗi lọc đưa clip nền về 1920x1080@30, xử lý HDR/Rec.601 và giải nén xen kẽ."""
+        key = str(path)
+        if key not in self.streams:
+            result = subprocess.run(
+                [self.ffprobe_exe, "-v", "error", "-select_streams", "v:0", "-show_streams",
+                 "-of", "json", key],
+                capture_output=True, creationflags=FLAGS, timeout=30,
+            )
+            try:
+                self.streams[key] = json.loads(result.stdout)["streams"][0]
+            except (ValueError, KeyError, IndexError):
+                raise ValueError("Không đọc được thông tin video: " + Path(path).name)
+        stream = self.streams[key]
+        sd = int(stream.get("height", 1080)) <= 576
+        hdr = stream.get("color_transfer") in ("smpte2084", "arib-std-b67")
+        primaries = stream.get("color_primaries", "")
+        transfer = stream.get("color_transfer", "")
+        matrix = stream.get("color_space", "")
+        valid_p = {"bt470m", "smpte431", "smpte432", "bt709", "smpte170m", "smpte240m", "bt2020", "bt470bg", "film"}
+        valid_t = {"bt709", "smpte2084", "smpte170m", "iec61966-2-1", "smpte240m", "arib-std-b67", "linear"}
+        matrices = {"bt709": "bt709", "smpte170m": "smpte170m", "bt470bg": "bt470bg", "smpte240m": "smpte240m",
+                    "bt2020nc": "2020_ncl", "bt2020c": "2020_cl", "gbr": "gbr"}
+        p = primaries if primaries in valid_p else ("bt2020" if hdr else ("smpte170m" if sd else "bt709"))
+        t = transfer if transfer in valid_t else ("smpte170m" if sd else "bt709")
+        m = matrices.get(matrix) or ("2020_ncl" if hdr else ("smpte170m" if sd else "bt709"))
+        r = "full" if stream.get("color_range") == "pc" else "limited"
+        progressive = stream.get("field_order") == "progressive"
+
+        def untagged_or(value, fallback):
+            return value in (None, "", "unknown", "unspecified") or value == fallback
+
+        plain = (
+            stream.get("pix_fmt") == "yuv420p" and not hdr and not sd
+            and stream.get("color_range") in (None, "", "unknown", "tv")
+            and untagged_or(stream.get("color_space"), "bt709")
+            and untagged_or(stream.get("color_primaries"), "bt709")
+            and untagged_or(stream.get("color_transfer"), "bt709")
+        )
+        down = int(stream.get("width", 0)) > self.width or int(stream.get("height", 0)) > self.height
+        flags = ":flags=lanczos" if down else ""
+        deint = "" if progressive else "bwdif=mode=send_frame:parity=auto:deint=interlaced,"
+        base = (
+            f"{deint}scale={self.width}:{self.height}:force_original_aspect_ratio=decrease:"
+            f"force_divisible_by=2{flags},pad={self.width}:{self.height}:(ow-iw)/2:(oh-ih)/2,"
+            f"setsar=1,fps=30,"
+        )
+        if plain:
+            return base + "format=yuv420p,setfield=prog,setpts=N/(30*TB)"
+        color = f"zscale=pin={p}:tin={t}:min={m}:rin={r}:"
+        if hdr:
+            color += ("t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=2,"
+                      "zscale=t=bt709:m=bt709:r=limited:dither=error_diffusion")
+        else:
+            color += "p=bt709:t=bt709:m=bt709:r=limited:dither=error_diffusion"
+        return base + color + ",format=yuv420p,setfield=prog,setpts=N/(30*TB)"
+
+    # --- kiểm tra đầu ra
+    def verify_output(self, path, target):
+        result = subprocess.run(
+            [self.ffprobe_exe, "-v", "error", "-show_entries",
+             "stream=codec_name,width,height,pix_fmt,r_frame_rate:format=duration",
+             "-of", "json", str(path)],
+            capture_output=True, creationflags=FLAGS, timeout=60,
+        )
+        data = json.loads(result.stdout)
+        streams = data.get("streams", [])
+        video = next((s for s in streams if s.get("width")), None)
+        if not video:
+            raise ValueError("File đầu ra không có khung hình video.")
+        if int(video.get("width")) != self.width or int(video.get("height")) != self.height:
+            raise ValueError(f"Kích thước đầu ra sai: {video.get('width')}x{video.get('height')}.")
+        if video.get("codec_name") != "h264":
+            raise ValueError("Codec video đầu ra không phải H.264.")
+        if video.get("pix_fmt") != "yuv420p":
+            raise ValueError("Định dạng màu đầu ra không phải yuv420p.")
+        duration = float(data.get("format", {}).get("duration", 0))
+        if target and abs(duration - target) > max(1.0, target * 0.01):
+            raise ValueError(f"Thời lượng đầu ra lệch: {duration:.2f}s / {target:.2f}s.")
+        return True
+
+    def verify_mp3(self, path, target):
+        result = subprocess.run(
+            [self.ffprobe_exe, "-v", "error", "-show_entries", "format=duration:stream=codec_name",
+             "-of", "json", str(path)],
+            capture_output=True, creationflags=FLAGS, timeout=60,
+        )
+        data = json.loads(result.stdout)
+        duration = float(data.get("format", {}).get("duration", 0))
+        if target and abs(duration - target) > max(1.0, target * 0.01):
+            raise ValueError(f"Thời lượng MP3 lệch: {duration:.2f}s / {target:.2f}s.")
+        return True
+
+    # --- chọn nhạc / video
+    def collect_groups(self, cfg):
+        folders = cfg.get("folders", [])
+        counts = cfg.get("counts", [])
+        chosen = []
+        for gi, (folder, count) in enumerate(zip(folders, counts)):
+            if not folder or not count:
+                continue
+            files = scan(folder, MUSIC)
+            if not files:
+                raise ValueError(f"Thư mục {GROUPS[gi]} không có file nhạc nào.")
+            if int(count) > len(files):
+                raise ValueError(f"Thư mục {GROUPS[gi]} chỉ có {len(files)} file.")
+            chosen.append((list(files), int(count)))
+        if not chosen:
+            raise ValueError("Hãy chọn ít nhất một bài nhạc.")
+        return chosen
+
+    def pick_playlist_songs(self, groups, cfg, rng):
+        """Chọn bài cho một playlist theo đúng quy tắc: xáo trong nhóm, giữ thứ tự nhóm."""
+        lists = []
+        for files, _count in groups:
+            pool = list(files)
+            rng.shuffle(pool)
+            lists.append(pool)
+        if cfg.get("duration_mode") == "time":
+            target = rng.uniform(float(cfg["minimum"]), float(cfg["maximum"]))
+            picked, idx, total = [], [0] * len(lists), 0.0
+            while total < target:
+                progressed = False
+                for gi, pool in enumerate(lists):
+                    if idx[gi] >= len(pool):
+                        continue
+                    path = pool[idx[gi]]
+                    idx[gi] += 1
+                    picked.append(path)
+                    total += self.duration(path)
+                    progressed = True
+                    if total >= target:
+                        break
+                if not progressed:
+                    break
+            if total < target - 0.5:
+                raise ValueError(
+                    f"Nhạc dài {stamp(total)}, chưa đủ {stamp(target)}. "
+                    "Hãy tăng số bài hoặc giảm thời lượng đầu ra."
+                )
+            return picked, target
+        picked = []
+        for pool, (_files, count) in zip(lists, groups):
+            picked.extend(pool[:count])
+        total = sum(self.duration(p) for p in picked)
+        if total <= 0:
+            raise ValueError("Các bài đã chọn không có thời lượng hợp lệ.")
+        return picked, total
+
+    # --- dựng video
+    def plan_timeline(self, videos, cfg, total_frames, rng):
+        """[(clip, số_khung, tên_xfade|None)] + số_khung mỗi chỗ nối."""
+        style = cfg.get("trans_style") or ot.MIX_LABEL
+        seconds = cfg.get("trans_seconds", ot.DEFAULT_SECONDS)
+        n = ot.frames_for(seconds) if cfg.get("trans_enabled") else 0
+        if cfg.get("loop_single_video"):
+            clip = videos[0]
+            return [(clip, total_frames, None, total_frames)], 0
+        pool = list(videos)
+        rng.shuffle(pool)
+        state = {"i": 0}
+
+        def choose():
+            if state["i"] >= len(pool):
+                rng.shuffle(pool)
+                state["i"] = 0
+            clip = pool[state["i"]]
+            state["i"] += 1
+            return clip
+
+        def durations(clip):
+            stream = self.stream(clip)
+            rate = stream.get("avg_frame_rate") or stream.get("r_frame_rate") or "30/1"
+            try:
+                num, den = rate.split("/")
+                fps = float(num) / float(den) if float(den) else 30.0
+            except (ValueError, ZeroDivisionError):
+                fps = 30.0
+            return self.duration(clip) * fps
+
+        plan = ot.plan_clips(choose, durations, total_frames, n, style, rng)
+        return [(p[0], p[3], p[2], p[3]) for p in plan], n
+
+    def build_video_chain(self, timeline, n, parts, first_input):
+        """Thêm input args + filter_complex cho nền + chuyển cảnh. Trả (args, label, next_input, info)."""
+        args = []
+        idx = first_input
+        for k, (clip, frames, name, _f) in enumerate(timeline):
+            args += ["-stream_loop", "-1", "-i", str(clip)]
+            parts.append(
+                f"[{idx}:v]{self.video_filter(clip)},trim=end_frame={frames},"
+                f"setpts=PTS-STARTPTS[bg{k}]"
+            )
+            idx += 1
+        current = "bg0"
+        acc = timeline[0][1]
+        for k in range(1, len(timeline)):
+            frames, name = timeline[k][1], timeline[k][2]
+            if name:
+                d = n / 30.0
+                offset = (acc - n) / 30.0
+                parts.append(
+                    f"[{current}][bg{k}]xfade=transition={name}:duration={d:.3f}:"
+                    f"offset={offset:.3f}[vx{k}]"
+                )
+                acc = acc + frames - n
+            else:
+                parts.append(f"[{current}][bg{k}]concat=n=2:v=1:a=0[vx{k}]")
+                acc += frames
+            current = f"vx{k}"
+        return args, current, idx
+
+    # --- các lớp phủ
+    def add_effects(self, cfg, songs, target, parts, current, idx, rng, args):
+        if not cfg.get("fx_enabled"):
+            return current, idx
+        if cfg.get("fx_choice") and cfg.get("fx_choice") != oe.RANDOM_LABEL:
+            pool = [oe.EFFECT_NAMES.index(cfg["fx_choice"])]
+        else:
+            pool = [i for i, name in enumerate(oe.EFFECT_NAMES) if name in (cfg.get("fx_pool") or [])]
+        if not pool:
+            raise ValueError("Hiệu ứng nhạc: hãy tích ít nhất một hiệu ứng (hoặc chọn một hiệu ứng cụ thể).")
+        plan = oe.plan_effects(pool, songs, target, bool(cfg.get("fx_per_song")), rng)
+        for start, end, index in plan:
+            path = oe.asset_file(index)
+            if not Path(path).is_file():
+                raise ValueError("Thiếu file hiệu ứng nhạc trong bản cài: " + Path(path).name)
+            args += ["-stream_loop", "-1", "-i", str(path)]
+        graph, out_label, nxt = oe.effect_filters(
+            idx, current, plan, self.width, self.height, float(cfg.get("fx_opacity", 100)) / 100,
+        )
+        parts.extend(graph)
+        return out_label, nxt
+
+    def add_waves(self, cfg, songs, target, parts, current, idx, rng, args):
+        if not cfg.get("cw_enabled"):
+            return current, idx
+        pool = [i for i, name in enumerate(ocw.NAMES) if name in (cfg.get("cw_items") or [])]
+        if not pool:
+            raise ValueError("Sóng nhạc từ clip: hãy tích ít nhất một kiểu.")
+        plan = ocw.plan_waves(pool, songs, target, rng)
+        for clip_index in ocw.used_clips(plan):
+            path = ocw.asset_file(clip_index)
+            if not Path(path).is_file():
+                raise ValueError("Thiếu file sóng nhạc từ clip trong bản cài: " + Path(path).name)
+            args += ["-stream_loop", "-1", "-i", str(path)]
+        graph, out_label = ocw.wave_filters(
+            idx, current, plan, self.width, self.height,
+            int(cfg.get("cw_circle", ocw.DEFAULT_CIRCLE_SIZE)),
+            int(cfg.get("cw_line", ocw.DEFAULT_LINE_SIZE)),
+            int(cfg.get("cw_opacity", ocw.DEFAULT_OPACITY)),
+        )
+        parts.extend(graph)
+        return out_label, idx + len(ocw.used_clips(plan))
+
+    def add_camera(self, cfg, temp, parts, current, idx, args):
+        if not cfg.get("cam_enabled"):
+            return current, idx
+        style = cfg.get("cam_style") or oc.CAM_STYLES[0]
+        if style == oc.CAM_STYLES[0]:
+            parts_on = [p for p in oc.CAM_PARTS if p in (cfg.get("cam_parts") or list(oc.CAM_PARTS))]
+            texts = {k: str(cfg.get("cam_" + k, oc.CAM_DEFAULTS[k])) for k in ("label", "iso", "f", "speed", "awb")}
+            cam = oc.build_camera(parts_on, texts, self.width, self.height)
+            static_path = dot_path = None
+            if cam["static"] is not None:
+                static_path = temp / "cam-frame.png"
+                cam["static"].save(static_path)
+                args += ["-i", str(static_path)]
+            if cam["dot"] is not None:
+                dot_path = temp / "cam-dot.png"
+                cam["dot"].save(dot_path)
+                args += ["-i", str(dot_path)]
+            graph, out_label, nxt = oc.camera_filters(idx, current, cam,
+                                                      static_path if static_path else None,
+                                                      dot_path if dot_path else None)
+            parts.extend(graph)
+            return out_label, nxt
+        clip = oc.style_file(oc.CAM_STYLES.index(style))
+        if not Path(clip).is_file():
+            raise ValueError("Thiếu file khung máy quay trong bản cài: " + Path(clip).name)
+        args += ["-stream_loop", "-1", "-i", str(clip)]
+        parts.append(
+            f"[{idx}:v]fps=30,scale={self.width}:{self.height}:flags=bicubic,format=yuva420p,"
+            f"setpts=N/(30*TB)[camV]"
+        )
+        parts.append(f"[{current}][camV]overlay=0:0:shortest=1[camX]")
+        return "camX", idx + 1
+
+    def add_cta(self, cfg, target, parts, current, idx, rng, args):
+        if not cfg.get("cta_enabled"):
+            return current, idx
+        enabled = [i for i, name in enumerate(ob.CTA_NAMES) if name in (cfg.get("cta_buttons") or [])]
+        if not enabled:
+            raise ValueError("Nút kêu gọi: hãy tích ít nhất một nút.")
+        lo = cta_minutes(cfg.get("cta_min", 5)) * 60
+        hi = cta_minutes(cfg.get("cta_max", 10)) * 60
+        if hi < lo:
+            lo, hi = hi, lo
+        schedule = ob.cta_schedule(enabled, target, lo, hi, rng)
+        margins = ob.cta_margins(self.height, bool(cfg.get("cam_enabled")))
+        for k, index in enumerate(ob.used_cta(schedule) if hasattr(ob, "used_cta") else sorted({i for _s, i in schedule})):
+            clip = ob.asset_dir() / "cta" / ob.CTA_CLIPS[index][1]
+            if not Path(clip).is_file():
+                raise ValueError("Thiếu file nút kêu gọi trong bản cài: " + Path(clip).name)
+            args += ["-stream_loop", "-1", "-i", str(clip)]
+            windows = [s for s, i in schedule if i == index]
+            corner = ob.cta_corner_for(index, cfg.get("cta_corner") or ob.CTA_CORNERS[0])
+            x, y = ob.cta_position(corner, margins)
+            parts.append(
+                f"[{idx}:v]fps=30,{ob.cta_scale_filter(index, self.height)},format=yuva420p,"
+                f"setpts=N/(30*TB)[c{k}]"
+            )
+            parts.append(
+                f"[{current}][c{k}]overlay=x={x}:y={y}:shortest=1:"
+                f"enable='{ob.cta_enable(windows, ob.cta_slot(index))}'[o{k}]"
+            )
+            current = f"o{k}"
+            idx += 1
+        return current, idx
+
+    def add_lyrics(self, cfg, songs, target, temp, parts, current, idx, info):
+        if not cfg.get("lyr_enabled"):
+            return current, idx
+        folder = cfg.get("lyr_folder") or ""
+        if not folder:
+            raise ValueError("Lyric: hãy chọn thư mục chứa file lyric.")
+        events, missing, empty = oly.build_events(songs, folder, target)
+        if not events:
+            if missing and len(missing) == len(songs):
+                raise ValueError(
+                    "Lyric: không tìm thấy file lyric (.lrc/.srt) của bài nào trong thư mục đã chọn. "
+                    "Tên file lyric phải trùng tên bài. Bài thiếu: " + ", ".join(missing)
+                )
+            raise ValueError("Lyric không có dòng nào trong phạm vi video: " + ", ".join(empty + missing))
+        family, fonts_dir = oly.prepare_fonts(cfg.get("lyr_font") or "Segoe UI",
+                                             (cfg.get("lyr_font_file") or "").strip() or None, temp)
+        size_pct = oly.size_percent(cfg.get("lyr_size") or oly.DEFAULT_SIZE,
+                                    cfg.get("lyr_custom") or "")
+        position = cfg.get("lyr_pos") or oly.POSITIONS[0]
+        x_pct, y_pct = (float(cfg.get("lyr_x", oly.DEFAULT_X)), float(cfg.get("lyr_y", oly.DEFAULT_Y)))
+        ass_path = temp / "lyric.ass"
+        ass_path.write_text(
+            oly.build_ass(events, self.width, self.height, family, size_pct, position,
+                          cfg.get("lyr_color") or oly.DEFAULT_COLOR,
+                          cfg.get("lyr_style") or oly.DEFAULT_STYLE, x_pct, y_pct),
+            encoding="utf-8",
+        )
+        parts.append(f"[{current}]{oly.ass_filter(ass_path, fonts_dir)}[lyr]")
+        info.append(f"LYRIC: {len(events)} dòng, font {family}, cỡ {size_pct:g}%, vị trí {position}")
+        return "lyr", idx
+
+    def ffmpeg_progress(self, args, total_seconds, label, base_progress):
+        """Chạy FFmpeg, đọc -progress pipe:1 để cập nhật tiến độ, kiểm tra lỗi."""
+        proc = subprocess.Popen(
+            [self.ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+             "-progress", "pipe:1"] + args,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            creationflags=FLAGS, text=True, encoding="utf-8", errors="replace",
+        )
+        error_text = []
+        try:
+            for line in proc.stdout:
+                if self.cancel.is_set():
+                    proc.kill()
+                    raise Cancelled()
+                if line.startswith("out_time_us="):
+                    try:
+                        seconds = int(line.split("=", 1)[1]) / 1_000_000
+                    except ValueError:
+                        continue
+                    fraction = min(1.0, seconds / total_seconds) if total_seconds else 0
+                    self.emit(progress=base_progress + fraction * 0.9, status=label)
+            proc.wait()
+            error_text.append(proc.stderr.read() if proc.stderr else "")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        if proc.returncode != 0:
+            lines = [ln for ln in "".join(error_text).splitlines() if ln.strip() and len(ln) < 300]
+            raise RuntimeError("FFmpeg lỗi: " + (" | ".join(lines)[-900:] or "không rõ"))
+
+    # --- vòng render chính
+    def render(self, cfg):
+        if cfg.get("output_format") == FORMAT_MP3:
+            return self.render_mp3(cfg)
+        return self._render(cfg)
+
+    def gpu_available(self):
+        try:
+            result = subprocess.run(
+                [self.ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                 "-i", "color=black:s=256x256:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"],
+                capture_output=True, creationflags=FLAGS, timeout=30,
+            )
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def use_gpu(self, cfg):
+        option = cfg.get("acceleration") or "CPU + GPU"
+        if option == "CPU":
+            return False
+        return self.gpu_available()
+
+    def _paths(self, out, number, cfg):
+        start = int(cfg.get("start") or 1)
+        name = (cfg.get("name") or "").strip()
+        base = f"{start + number:02d}" + (f" - {name}" if name else "")
+        return base
+
+    def _render(self, cfg):
+        for tool in ("ffmpeg", "ffprobe"):
+            exe = media_tool(tool)
+            if not exe or (os.path.sep in exe and not Path(exe).is_file()) or (os.path.sep not in exe and not shutil.which(exe)):
+                raise ValueError(f"Chưa tìm thấy {tool}. Hãy cài FFmpeg và thêm vào PATH.")
+        self.ffmpeg_exe, self.ffprobe_exe = media_tool("ffmpeg"), media_tool("ffprobe")
+        out = Path(cfg.get("output") or "")
+        if not str(cfg.get("output") or "").strip():
+            raise ValueError("Hãy chọn thư mục xuất.")
+        out.mkdir(parents=True, exist_ok=True)
+        q = quality_spec(cfg)
+        self.width, self.height = q["width"], q["height"]
+        playlists = int(cfg.get("playlists") or 1)
+        start = int(cfg.get("start") or 1)
+        groups = self.collect_groups(cfg)
+        videos = video_sources(cfg.get("video") or "", cfg.get("loop_single_video"))
+        if not videos:
+            raise ValueError("Kho video chưa có file video được hỗ trợ.")
+        need = loop_shortage(len(videos), playlists) if cfg.get("loop_single_video") else 0
+        if need:
+            raise ValueError(
+                f"Kho video chỉ có {len(videos)} video, không đủ cho {playlists} playlist "
+                "(chế độ Loop 1 video cần mỗi playlist 1 video riêng, không dùng lại)."
+            )
+        history = read_json(HOME / "history.json", {})
+        gpu = self.use_gpu(cfg)
+        self.emit(status="Đang kiểm tra nhạc…", progress=0.0)
+        for pi in range(playlists):
+            self.check_cancel()
+            base = self._paths(out, pi, cfg)
+            out_path = out / (base + ".mp4")
+            if out_path.exists():
+                raise ValueError(f"Tên đầu ra đã tồn tại: {out_path.name}. Hãy đổi STT hoặc tên playlist.")
+            rng = random.Random()
+            songs, target = self.pick_playlist_songs(groups, cfg, rng)
+            total_frames = max(1, int(round(target * 30)))
+            temp = Path(tempfile.mkdtemp(prefix=".musicmix-", dir=str(out)))
+            try:
+                self.emit(status=f"Playlist {pi + 1}/{playlists} • {base}", progress=pi / playlists)
+                self.build_and_encode(cfg, songs, target, total_frames, base, out_path, temp, pi, playlists, rng, gpu, videos, pi)
+            finally:
+                shutil.rmtree(temp, ignore_errors=True)
+            mark(songs, history)
+            save_json(HOME / "history.json", history)
+        self.emit(status="Xong.", progress=1.0)
+        return True
+
+    def build_and_encode(self, cfg, songs, target, total_frames, base, out_path, temp, number,
+                         playlists, rng, gpu, videos, video_index):
+        spans = []
+        cursor = 0.0
+        for path in songs:
+            d = self.duration(path)
+            if d <= 0:
+                continue
+            spans.append((path, cursor, min(d, target - cursor), cursor + d > target))
+            cursor += d
+            if cursor >= target:
+                break
+        listfile = temp / "audio.txt"
+        lines = []
+        for path, _s, _l, _cut in spans:
+            safe = str(path).replace("'", "'\\''")
+            lines.append(f"file '{safe}'\n")
+        listfile.write_text("".join(lines), encoding="utf-8")
+
+        args = ["-f", "concat", "-safe", "0", "-i", str(listfile)]
+        parts = []
+        idx = 1
+
+        sfx_pick = None
+        if cfg.get("sfx_enabled"):
+            banks = [b for i, b in enumerate(osf.BANK_NAMES) if b in (cfg.get("sfx_banks") or [])]
+            sfx_pick = osf.pick([False] * 0 + [bool(b in banks) for b in osf.BANK_NAMES], rng)
+            if sfx_pick is not None and not osf.sound_file(*sfx_pick).is_file():
+                raise ValueError("Thiếu file sound effect trong bản cài: " + osf.sound_file(*sfx_pick).name)
+        audio_args, audio_graph, audio_label = osf.audio_graph(
+            sfx_pick, sfx_gain(cfg.get("sfx_gain", osf.DEFAULT_GAIN_DB)),
+            target, float(cfg.get("fade") or 0),
+        )
+        args += audio_args
+        idx += 1 if audio_args else 0
+        parts.append(audio_graph)
+
+        timeline, n = self.plan_timeline(videos if len(videos) == 1 or not cfg.get("loop_single_video") else videos,
+                                         cfg, total_frames, rng)
+        if cfg.get("loop_single_video"):
+            clip = videos[video_index % len(videos)]
+            timeline, n = [(clip, total_frames, None, total_frames)], 0
+        video_args, current, idx = self.build_video_chain(timeline, n, parts, idx)
+        args += video_args
+
+        info = []
+        current, idx = self.add_effects(cfg, spans, target, parts, current, idx, rng, args)
+        current, idx = self.add_waves(cfg, spans, target, parts, current, idx, rng, args)
+        current, idx = self.add_cta(cfg, target, parts, current, idx, rng, args)
+        current, idx = self.add_camera(cfg, temp, parts, current, idx, args)
+        current, idx = self.add_lyrics(cfg, spans, target, temp, parts, current, idx, info)
+        parts.append(
+            f"[{current}]setfield=prog,setparams=range=limited:color_primaries=bt709:"
+            f"color_trc=bt709:colorspace=bt709,format=yuv420p[v]"
+        )
+
+        cmd = ["-filter_complex", ";".join(parts), "-map", "[v]", "-map", audio_label]
+        enc = video_encoding(cfg, gpu)
+        if self.legacy_ffmpeg():
+            enc = [("-vsync" if a == "-fps_mode" else a) for a in enc]
+            out_enc = []
+            skip = False
+            for a in enc:
+                if skip:
+                    skip = False
+                    continue
+                if a == "-enc_time_base":
+                    skip = True
+                    continue
+                out_enc.append(a)
+            enc = out_enc
+        cmd += enc
+        cmd += ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "384k", "-ar", "48000", "-ac", "2"]
+        cmd += ["-t", f"{target:.3f}", "-movflags", "+faststart", str(out_path)]
+        self.emit(status="Ghép và xuất MP4…", progress=number / playlists)
+        self.ffmpeg_progress(args + cmd, target, f"Playlist {number + 1}/{playlists} • {base}", number / playlists)
+        self.emit(status="Đang kiểm tra chuẩn file đầu ra…", progress=(number + 0.95) / playlists)
+        self.verify_output(out_path, target)
+        self.write_note(out_path.with_suffix(".txt"), base, spans, cfg, target, info)
+        self.emit(status=f"Đã xuất: {out_path.name}", progress=(number + 1) / playlists)
+
+    def write_note(self, path, base, spans, cfg, target, info):
+        lines = [f"{APP} {VERSION}", f"Thời lượng: {stamp(target)}"]
+        lines.append("NHẠC:")
+        for p, start, length, cut in spans:
+            lines.append(f"  {stamp(start)}  {Path(p).name} ({length:.2f}s)" + (" [CẮT CUỐI]" if cut else ""))
+        lines.append("VIDEO (đã bỏ tiếng):")
+        lines.append(f"  {cfg.get('video')}")
+        if cfg.get("trans_enabled"):
+            lines.append(f"CHUYỂN CẢNH: {cfg.get('trans_style')} • {cfg.get('trans_seconds')} giây mỗi chỗ nối")
+        if cfg.get("cw_enabled"):
+            lines.append("SÓNG NHẠC TỪ CLIP: " + ", ".join(cfg.get("cw_items") or []))
+        if cfg.get("fx_enabled"):
+            lines.append("HIỆU ỨNG NHẠC: " + (cfg.get("fx_choice") or ", ".join(cfg.get("fx_pool") or [])))
+        if cfg.get("cam_enabled"):
+            lines.append("KHUNG MÁY QUAY LIVE: " + str(cfg.get("cam_style")))
+        if cfg.get("sfx_enabled"):
+            lines.append(f"SOUND EFFECT: {cfg.get('sfx_gain')} dB")
+        if cfg.get("cta_enabled"):
+            lines.append("NÚT KÊU GỌI: " + ", ".join(cfg.get("cta_buttons") or []))
+        lines.extend(info)
+        try:
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+        except OSError:
+            pass
+
+    # --- xuất MP3
+    def render_mp3(self, cfg):
+        for tool in ("ffmpeg", "ffprobe"):
+            exe = media_tool(tool)
+            if not exe or (os.path.sep in exe and not Path(exe).is_file()):
+                raise ValueError(f"Chưa tìm thấy {tool}. Hãy cài FFmpeg và thêm vào PATH.")
+        self.ffmpeg_exe, self.ffprobe_exe = media_tool("ffmpeg"), media_tool("ffprobe")
+        out = Path(cfg.get("output") or "")
+        if not str(cfg.get("output") or "").strip():
+            raise ValueError("Hãy chọn thư mục xuất.")
+        out.mkdir(parents=True, exist_ok=True)
+        playlists = int(cfg.get("playlists") or 1)
+        groups = self.collect_groups(cfg)
+        self.emit(status="Đang kiểm tra nhạc…", progress=0.0)
+        for pi in range(playlists):
+            self.check_cancel()
+            base = self._paths(out, pi, cfg)
+            out_path = out / (base + ".mp3")
+            if out_path.exists():
+                raise ValueError(f"Tên đầu ra đã tồn tại: {out_path.name}. Hãy đổi STT hoặc tên playlist.")
+            rng = random.Random()
+            songs, target = self.pick_playlist_songs(groups, cfg, rng)
+            temp = Path(tempfile.mkdtemp(prefix=".musicmix-", dir=str(out)))
+            try:
+                lines = []
+                for p in songs:
+                    lines.append("file '" + str(p).replace("'", "'\\''") + "'\n")
+                listfile = temp / "audio.txt"
+                listfile.write_text("".join(lines), encoding="utf-8")
+                fade = float(cfg.get("fade") or 0)
+                sfx_pick = None
+                if cfg.get("sfx_enabled"):
+                    banks = cfg.get("sfx_banks") or []
+                    sfx_pick = osf.pick([b in banks for b in osf.BANK_NAMES], rng)
+                audio_args, graph, label = osf.audio_graph(
+                    sfx_pick, sfx_gain(cfg.get("sfx_gain", osf.DEFAULT_GAIN_DB)), target, fade,
+                )
+                args = ["-f", "concat", "-safe", "0", "-i", str(listfile)] + audio_args
+                args += ["-filter_complex", graph, "-map", label,
+                         "-c:a", "libmp3lame", "-b:a", MP3_BITRATE, "-ar", "48000", "-ac", "2",
+                         "-t", f"{target:.3f}", str(out_path)]
+                self.emit(status=f"Đang xuất MP3 {pi + 1}/{playlists}…", progress=pi / playlists)
+                self.ffmpeg_progress(args, target, f"Playlist {pi + 1}/{playlists} • {base}", pi / playlists)
+                self.verify_mp3(out_path, target)
+            finally:
+                shutil.rmtree(temp, ignore_errors=True)
+            self.emit(status=f"Đã xuất: {out_path.name}", progress=(pi + 1) / playlists)
+        self.emit(status="Xong.", progress=1.0)
+        return True
+
+
+# --------------------------------------------------------------------------- App (Tkinter)
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP)
+        self.configure(bg=WORKSPACE)
+        self.geometry("1220x860")
+        self.minsize(1080, 760)
+        self.home = HOME
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.authorized = False
+        self.license_monitor_enabled = False
+        self.queue = queue.Queue()
+        self.worker = None
+        self.cancel_event = threading.Event()
+        self.render_clock = None
+        self.record_history = read_json(self.home / "history.json", {})
+        self._style()
+        self.icons = create_icons(self, ACCENT)
+        self.v = {}
+        self._make_vars()
+        self._build()
+        self.load_settings()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.after(120, self.poll)
+
+    # --- biến cấu hình
+    DEFAULTS = {
+        "folders": ["", "", "", ""], "counts": [0, 0, 0, 0], "unlimited_duration": False,
+        "video": "", "output": "", "output_format": FORMAT_MP4, "mode": "1 tổ hợp",
+        "loop_single_video": False, "trans_enabled": False,
+        "trans_seconds": str(ot.DEFAULT_SECONDS), "trans_style": ot.MIX_LABEL,
+        "playlists": 1, "start": 1, "name": "", "duration_mode": "Khoảng thời gian",
+        "minimum": "600", "maximum": "900", "fade": "2", "quality": DEFAULT_QUALITY,
+        "video_bitrate": "", "acceleration": "CPU + GPU",
+        "fx_enabled": False, "fx_choice": oe.RANDOM_LABEL, "fx_pool": list(oe.EFFECT_NAMES),
+        "fx_per_song": True, "fx_opacity": "100",
+        "lyr_enabled": False, "lyr_folder": "", "lyr_font": "Segoe UI", "lyr_font_file": "",
+        "lyr_size": oly.DEFAULT_SIZE, "lyr_custom": "", "lyr_pos": oly.POSITIONS[0],
+        "lyr_x": str(oly.DEFAULT_X), "lyr_y": str(oly.DEFAULT_Y), "lyr_color": "Trắng",
+        "lyr_style": oly.DEFAULT_STYLE,
+        "sfx_enabled": False, "sfx_banks": [], "sfx_gain": str(osf.DEFAULT_GAIN_DB),
+        "cw_enabled": False, "cw_items": list(ocw.NAMES),
+        "cw_circle": str(ocw.DEFAULT_CIRCLE_SIZE), "cw_line": str(ocw.DEFAULT_LINE_SIZE),
+        "cw_opacity": str(ocw.DEFAULT_OPACITY),
+        "cam_style": oc.CAM_STYLES[0], "cam_enabled": False, "cam_parts": list(oc.CAM_PARTS),
+        "cam_label": "", "cam_iso": oc.CAM_DEFAULTS["iso"], "cam_f": oc.CAM_DEFAULTS["f"],
+        "cam_speed": oc.CAM_DEFAULTS["speed"], "cam_awb": oc.CAM_DEFAULTS["awb"],
+        "cta_enabled": False, "cta_buttons": [ob.CTA_NAMES[0]], "cta_corner": ob.CTA_CORNERS[0],
+        "cta_min": "5", "cta_max": "10",
+    }
+
+    def _make_vars(self):
+        for key, value in self.DEFAULTS.items():
+            if isinstance(value, bool):
+                self.v[key] = tk.BooleanVar(value=value)
+            elif isinstance(value, int):
+                self.v[key] = tk.IntVar(value=value)
+            else:
+                self.v[key] = tk.StringVar(value=str(value))
+        for i in range(4):
+            self.v[f"folder{i}"] = tk.StringVar(value="")
+            self.v[f"count{i}"] = tk.IntVar(value=0)
+        self.var_log = tk.StringVar(value="")
+        self.var_status = tk.StringVar(value="Sẵn sàng.")
+        self.var_progress = tk.DoubleVar(value=0.0)
+
+    def _style(self):
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(".", background=WORKSPACE, foreground=TEXT)
+        style.configure("TFrame", background=WORKSPACE)
+        style.configure("Panel.TFrame", background=PANEL)
+        style.configure("TLabel", background=WORKSPACE, foreground=TEXT)
+        style.configure("Panel.TLabel", background=PANEL, foreground=TEXT)
+        style.configure("Hint.TLabel", background=PANEL, foreground=MUTED)
+        style.configure("Title.TLabel", background=PANEL, foreground=TEXT, font=("Segoe UI", 12, "bold"))
+        style.configure("TNotebook", background=WORKSPACE, borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(14, 8))
+        style.configure("TCheckbutton", background=WORKSPACE, foreground=TEXT)
+        style.configure("Panel.TCheckbutton", background=PANEL, foreground=TEXT)
+        style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT)
+        style.configure("TCombobox", fieldbackground=FIELD, foreground=TEXT)
+        style.configure("Primary.TButton", padding=(14, 6))
+
+    # --- giao diện
+    def panel(self, host, title, icon=None):
+        frame = ttk.Frame(host, style="Panel.TFrame", padding=12)
+        frame.pack(fill="x", pady=(0, 10))
+        ttk.Label(frame, text=title, style="Title.TLabel").pack(anchor="w", pady=(0, 8))
+        return frame
+
+    def path_row(self, host, key, label, browse_title="Chọn thư mục"):
+        row = ttk.Frame(host, style="Panel.TFrame")
+        row.pack(fill="x", pady=3)
+        ttk.Label(row, text=label, style="Hint.TLabel", width=20).pack(side="left")
+        ttk.Entry(row, textvariable=self.v[key], width=60).pack(side="left", fill="x", expand=True)
+
+        def pick():
+            chosen = filedialog.askdirectory(title=browse_title)
+            if chosen:
+                self.v[key].set(chosen)
+        ttk.Button(row, text="…", width=3, command=pick).pack(side="left", padx=(6, 0))
+
+    def combo_row(self, host, key, label, values):
+        row = ttk.Frame(host, style="Panel.TFrame")
+        row.pack(fill="x", pady=3)
+        ttk.Label(row, text=label, style="Hint.TLabel", width=20).pack(side="left")
+        ttk.Combobox(row, textvariable=self.v[key], values=list(values), state="readonly",
+                     width=26).pack(side="left")
+        return row
+
+    def entry_row(self, host, key, label, width=12):
+        row = ttk.Frame(host, style="Panel.TFrame")
+        row.pack(fill="x", pady=3)
+        ttk.Label(row, text=label, style="Hint.TLabel", width=20).pack(side="left")
+        ttk.Entry(row, textvariable=self.v[key], width=width).pack(side="left")
+        return row
+
+    def check_row(self, host, key, label):
+        ttk.Checkbutton(host, text=label, variable=self.v[key],
+                        style="Panel.TCheckbutton").pack(anchor="w", pady=2)
+
+    def _build(self):
+        top = ttk.Frame(self, padding=(12, 10, 12, 0))
+        top.pack(fill="both", expand=True)
+        nb = ttk.Notebook(top)
+        nb.pack(fill="both", expand=True)
+        tab1 = ttk.Frame(nb); tab2 = ttk.Frame(nb); tab3 = ttk.Frame(nb)
+        nb.add(tab1, text="Nguồn + xuất")
+        nb.add(tab2, text="Hiệu ứng")
+        nb.add(tab3, text="Lyric")
+        self._build_source_tab(tab1)
+        self._build_effects_tab(tab2)
+        self._build_lyric_tab(tab3)
+
+        footer = ttk.Frame(self, padding=(12, 6, 12, 10), style="Panel.TFrame")
+        footer.pack(fill="x")
+        ttk.Label(footer, textvariable=self.var_status, style="Hint.TLabel").pack(anchor="w")
+        ttk.Progressbar(footer, variable=self.var_progress, maximum=1.0).pack(fill="x", pady=(4, 6))
+        btns = ttk.Frame(footer, style="Panel.TFrame")
+        btns.pack(fill="x")
+        self.btn_start = ttk.Button(btns, text="Tạo video", style="Primary.TButton", command=self.begin)
+        self.btn_start.pack(side="left")
+        self.btn_cancel = ttk.Button(btns, text="Hủy", command=self.cancel, state="disabled")
+        self.btn_cancel.pack(side="left", padx=(8, 0))
+        ttk.Button(btns, text="Mở thư mục xuất", command=self.open_output).pack(side="left", padx=(8, 0))
+        ttk.Button(btns, text="Kiểm tra cập nhật", command=self.check_update).pack(side="right")
+        self.log_label = ttk.Label(footer, textvariable=self.var_log, style="Hint.TLabel")
+        self.log_label.pack(anchor="w", pady=(6, 0))
+
+    def _build_source_tab(self, tab):
+        host = ttk.Frame(tab, padding=10)
+        host.pack(fill="both", expand=True)
+        box = self.panel(host, "Nhạc (mỗi nhóm một thư mục)")
+        for i, name in enumerate(GROUPS):
+            row = ttk.Frame(box, style="Panel.TFrame")
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=name, style="Hint.TLabel", width=14).pack(side="left")
+            ttk.Entry(row, textvariable=self.v[f"folder{i}"], width=52).pack(side="left", fill="x", expand=True)
+
+            def pick(idx=i):
+                chosen = filedialog.askdirectory(title="Chọn thư mục nhạc")
+                if chosen:
+                    self.v[f"folder{idx}"].set(chosen)
+            ttk.Button(row, text="…", width=3, command=pick).pack(side="left", padx=(6, 0))
+            ttk.Spinbox(row, from_=0, to=9999, textvariable=self.v[f"count{i}"], width=6).pack(side="left", padx=(6, 0))
+
+        box2 = self.panel(host, "Video nền")
+        self.path_row(box2, "video", "Thư mục kho video", "Chọn kho video")
+        self.check_row(box2, "loop_single_video", "Loop 1 video (mỗi playlist 1 video riêng, lặp cho hết nhạc)")
+        self.check_row(box2, "trans_enabled", "Ghép nhiều clip có chuyển cảnh")
+        self.combo_row(box2, "trans_style", "Kiểu chuyển cảnh", list(ot.NAMES) + [ot.MIX_LABEL])
+        self.entry_row(box2, "trans_seconds", "Giây mỗi chỗ nối")
+
+        box3 = self.panel(host, "Playlist")
+        self.combo_row(box3, "mode", "Tổ hợp nhóm", list(MODES))
+        self.entry_row(box3, "playlists", "Số playlist")
+        self.entry_row(box3, "start", "Số thứ tự bắt đầu")
+        self.entry_row(box3, "name", "Tên playlist (tuỳ chọn)", width=30)
+        self.combo_row(box3, "duration_mode", "Chế độ thời lượng", ("Khoảng thời gian", "Theo số bài"))
+        self.entry_row(box3, "minimum", "Tối thiểu (giây)")
+        self.entry_row(box3, "maximum", "Tối đa (giây)")
+        self.check_row(box3, "unlimited_duration", "Tắt giới hạn thời lượng")
+
+        box4 = self.panel(host, "Xuất")
+        self.entry_row(box4, "fade", "Fade-out cuối (giây)")
+        self.combo_row(box4, "quality", "Chất lượng", list(QUALITY))
+        self.entry_row(box4, "video_bitrate", "Bitrate video (Mbps, trống = mặc định)")
+        self.combo_row(box4, "acceleration", "Tăng tốc mã hóa", ("CPU + GPU", "CPU"))
+        self.combo_row(box4, "output_format", "Định dạng đầu ra", FORMATS)
+        self.path_row(box4, "output", "Thư mục xuất", "Chọn thư mục xuất")
+
+    def _build_effects_tab(self, tab):
+        host = ttk.Frame(tab, padding=10)
+        host.pack(fill="both", expand=True)
+
+        box = self.panel(host, "Hiệu ứng nhạc")
+        self.check_row(box, "fx_enabled", "Bật hiệu ứng nhạc")
+        self.combo_row(box, "fx_choice", "Chọn hiệu ứng", [oe.RANDOM_LABEL] + list(oe.EFFECT_NAMES))
+        self.check_row(box, "fx_per_song", "Đổi hiệu ứng theo từng bài")
+        self.entry_row(box, "fx_opacity", "Độ đậm (5-100)")
+
+        box = self.panel(host, "Sóng nhạc từ clip")
+        self.check_row(box, "cw_enabled", "Bật sóng nhạc từ clip")
+        self.entry_row(box, "cw_circle", "Cỡ vòng tròn (15-90 %)")
+        self.entry_row(box, "cw_line", "Cỡ sóng ngang (20-100 %)")
+        self.entry_row(box, "cw_opacity", "Độ đậm (5-100)")
+
+        box = self.panel(host, "Sound effect")
+        self.check_row(box, "sfx_enabled", "Bật sound effect")
+        row = ttk.Frame(box, style="Panel.TFrame")
+        row.pack(fill="x", pady=2)
+        ttk.Label(row, text=osf.BANK_NAMES[0], style="Hint.TLabel", width=20).pack(side="left")
+        self.v["sfx_bank0"] = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row, text="Lửa cháy", variable=self.v["sfx_bank0"],
+                        style="Panel.TCheckbutton").pack(side="left")
+        self.entry_row(box, "sfx_gain", "Gain (dB, -40..10)")
+
+        box = self.panel(host, "Khung máy quay live")
+        self.check_row(box, "cam_enabled", "Bật khung máy quay")
+        self.combo_row(box, "cam_style", "Kiểu khung", oc.CAM_STYLES)
+        row = ttk.Frame(box, style="Panel.TFrame")
+        row.pack(fill="x", pady=2)
+        ttk.Label(row, text="Thành phần", style="Hint.TLabel", width=20).pack(side="left")
+        self.cam_part_vars = {}
+        for part in oc.CAM_PARTS:
+            var = tk.BooleanVar(value=True)
+            self.cam_part_vars[part] = var
+            ttk.Checkbutton(row, text=part, variable=var, style="Panel.TCheckbutton").pack(side="left", padx=2)
+        self.entry_row(box, "cam_label", "Nhãn chất lượng", width=20)
+        self.entry_row(box, "cam_iso", "ISO")
+        self.entry_row(box, "cam_f", "Khẩu độ F")
+        self.entry_row(box, "cam_speed", "Tốc độ màn trập")
+        self.entry_row(box, "cam_awb", "Cân bằng trắng")
+
+        box = self.panel(host, "Nút kêu gọi")
+        self.check_row(box, "cta_enabled", "Bật nút kêu gọi")
+        self.cta_btn_vars = {}
+        for name in ob.CTA_NAMES:
+            var = tk.BooleanVar(value=name == ob.CTA_NAMES[0])
+            self.cta_btn_vars[name] = var
+            ttk.Checkbutton(box, text=name, variable=var, style="Panel.TCheckbutton").pack(anchor="w")
+        self.combo_row(box, "cta_corner", "Góc hiển thị", ob.CTA_CORNERS)
+        self.entry_row(box, "cta_min", "Cách nhau tối thiểu (phút)")
+        self.entry_row(box, "cta_max", "Cách nhau tối đa (phút)")
+
+    def _build_lyric_tab(self, tab):
+        host = ttk.Frame(tab, padding=10)
+        host.pack(fill="both", expand=True)
+        left = ttk.Frame(host)
+        left.pack(side="left", fill="both", expand=True)
+        right = ttk.Frame(host)
+        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+
+        box = self.panel(left, "Lyric (.lrc / .srt, tên file trùng tên bài)")
+        self.check_row(box, "lyr_enabled", "Bật lyric")
+        self.path_row(box, "lyr_folder", "Thư mục lyric", "Chọn thư mục lyric")
+        self.entry_row(box, "lyr_font", "Font (tên họ font)", width=24)
+        self.path_row(box, "lyr_font_file", "Hoặc file font .ttf", "Chọn file font")
+        self.combo_row(box, "lyr_size", "Cỡ chữ", oly.SIZE_NAMES)
+        self.entry_row(box, "lyr_custom", "Cỡ tự nhập (% chiều cao)")
+        self.combo_row(box, "lyr_pos", "Vị trí", list(oly.POSITIONS))
+        self.entry_row(box, "lyr_x", "X (%)")
+        self.entry_row(box, "lyr_y", "Y (%)")
+        self.combo_row(box, "lyr_color", "Màu chữ", [c[0] for c in oly.COLORS])
+        self.combo_row(box, "lyr_style", "Kiểu chữ", oly.STYLE_NAMES)
+
+        box2 = self.panel(right, "Xem trước 16:9")
+        self.preview = tk.Canvas(box2, width=520, height=292, bg="#303444", highlightthickness=0)
+        self.preview.pack()
+        self.preview.bind("<Button-1>", self._preview_click)
+        self.preview.bind("<B1-Motion>", self._preview_drag)
+        ttk.Label(box2, text="Bấm hoặc kéo vào khung để đặt vị trí chữ (chế độ Tự chọn).",
+                  style="Hint.TLabel", wraplength=520).pack(anchor="w", pady=(6, 0))
+        self._preview_photo = None
+
+    # --- lyric preview
+    def _preview_click(self, event):
+        self._preview_move(event)
+
+    def _preview_drag(self, event):
+        self._preview_move(event)
+
+    def _preview_move(self, event):
+        width, height = 520, 292
+        self.v["lyr_pos"].set(oly.CUSTOM)
+        self.v["lyr_x"].set(f"{max(0, min(100, event.x / width * 100)):.1f}")
+        self.v["lyr_y"].set(f"{max(0, min(100, event.y / height * 100)):.1f}")
+        self.refresh_preview()
+
+    def refresh_preview(self):
+        try:
+            from PIL import ImageTk
+            size_pct = oly.size_percent(self.v["lyr_size"].get(), self.v["lyr_custom"].get())
+            color = dict(oly.COLORS).get(self.v["lyr_color"].get(), oly.DEFAULT_COLOR)
+            layer = oly.preview_layer(
+                520, 292, (self.v["lyr_font_file"].get() or "").strip() or None, color,
+                self.v["lyr_style"].get(), size_pct, self.v["lyr_pos"].get(),
+                float(self.v["lyr_x"].get() or 50), float(self.v["lyr_y"].get() or 90),
+                oly.PREVIEW_TEXT,
+            )
+            self._preview_photo = ImageTk.PhotoImage(layer)
+            self.preview.delete("all")
+            self.preview.create_image(0, 0, anchor="nw", image=self._preview_photo)
+        except Exception:
+            pass
+
+    # --- cấu hình
+    def config_values(self):
+        folders = [self.v[f"folder{i}"].get().strip() for i in range(4)]
+        counts = [int(self.v[f"count{i}"].get() or 0) for i in range(4)]
+        cfg = dict(
+            folders=folders, counts=counts,
+            unlimited_duration=bool(self.v["unlimited_duration"].get()),
+            video=self.v["video"].get().strip(), output=self.v["output"].get().strip(),
+            output_format=self.v["output_format"].get(), mode=self.v["mode"].get(),
+            loop_single_video=bool(self.v["loop_single_video"].get()),
+            trans_enabled=bool(self.v["trans_enabled"].get()),
+            trans_seconds=transition_seconds(self.v["trans_seconds"].get()),
+            trans_style=self.v["trans_style"].get(),
+            playlists=int(self.v["playlists"].get() or 1),
+            start=int(self.v["start"].get() or 1),
+            name=self.v["name"].get().strip(),
+            duration_mode="time" if self.v["duration_mode"].get() == "Khoảng thời gian" else "songs",
+            minimum=float(str(self.v["minimum"].get()).replace(",", ".") or 0),
+            maximum=float(str(self.v["maximum"].get()).replace(",", ".") or 0),
+            fade=float(str(self.v["fade"].get() or 0).replace(",", ".")),
+            quality=self.v["quality"].get(), video_bitrate=self.v["video_bitrate"].get().strip(),
+            acceleration=self.v["acceleration"].get(),
+            fx_enabled=bool(self.v["fx_enabled"].get()), fx_choice=self.v["fx_choice"].get(),
+            fx_pool=list(oe.EFFECT_NAMES), fx_per_song=bool(self.v["fx_per_song"].get()),
+            fx_opacity=fx_percent(self.v["fx_opacity"].get()),
+            lyr_enabled=bool(self.v["lyr_enabled"].get()), lyr_folder=self.v["lyr_folder"].get().strip(),
+            lyr_font=self.v["lyr_font"].get().strip() or "Segoe UI",
+            lyr_font_file=self.v["lyr_font_file"].get().strip(),
+            lyr_size=self.v["lyr_size"].get(), lyr_custom=self.v["lyr_custom"].get(),
+            lyr_pos=self.v["lyr_pos"].get(),
+            lyr_x=oly.parse_xy(self.v["lyr_x"].get(), self.v["lyr_y"].get())[0],
+            lyr_y=oly.parse_xy(self.v["lyr_x"].get(), self.v["lyr_y"].get())[1],
+            lyr_color=dict(oly.COLORS).get(self.v["lyr_color"].get(), oly.DEFAULT_COLOR),
+            lyr_style=self.v["lyr_style"].get(),
+            sfx_enabled=bool(self.v["sfx_enabled"].get()),
+            sfx_banks=[osf.BANK_NAMES[0]] if self.v["sfx_bank0"].get() else [],
+            sfx_gain=sfx_gain(self.v["sfx_gain"].get()),
+            cw_enabled=bool(self.v["cw_enabled"].get()), cw_items=list(ocw.NAMES),
+            cw_circle=viz_number(self.v["cw_circle"].get(), 15, 90, "Sóng từ clip: cỡ vòng tròn từ 15 đến 90 %."),
+            cw_line=viz_number(self.v["cw_line"].get(), 20, 100, "Sóng từ clip: cỡ sóng ngang từ 20 đến 100 %."),
+            cw_opacity=viz_number(self.v["cw_opacity"].get(), 5, 100, "Sóng từ clip: độ đậm từ 5 đến 100."),
+            cam_style=self.v["cam_style"].get(), cam_enabled=bool(self.v["cam_enabled"].get()),
+            cam_parts=[p for p, var in self.cam_part_vars.items() if var.get()],
+            cam_label=self.v["cam_label"].get().strip(), cam_iso=self.v["cam_iso"].get().strip(),
+            cam_f=self.v["cam_f"].get().strip(), cam_speed=self.v["cam_speed"].get().strip(),
+            cam_awb=self.v["cam_awb"].get().strip(),
+            cta_enabled=bool(self.v["cta_enabled"].get()),
+            cta_buttons=[n for n, var in self.cta_btn_vars.items() if var.get()],
+            cta_corner=self.v["cta_corner"].get(),
+            cta_min=cta_minutes(self.v["cta_min"].get()), cta_max=cta_minutes(self.v["cta_max"].get()),
+        )
+        return cfg
+
+    def load_settings(self):
+        data = read_json(self.home / "settings.json", {})
+        for i in range(4):
+            if isinstance(data.get("folders"), list) and i < len(data["folders"]):
+                self.v[f"folder{i}"].set(str(data["folders"][i] or ""))
+            if isinstance(data.get("counts"), list) and i < len(data["counts"]):
+                self.v[f"count{i}"].set(int(data["counts"][i] or 0))
+        for key, var in self.v.items():
+            if key in ("folder0", "folder1", "folder2", "folder3", "count0", "count1", "count2", "count3"):
+                continue
+            if key in data:
+                try:
+                    var.set(data[key])
+                except (tk.TclError, ValueError):
+                    pass
+
+    def save_settings(self, cfg):
+        data = read_json(self.home / "settings.json", {})
+        data.update({k: v for k, v in cfg.items() if isinstance(v, (str, int, float, bool, list))})
+        save_json(self.home / "settings.json", data)
+
+    # --- chạy
+    def begin(self):
+        try:
+            cfg = self.config_values()
+        except ValueError as exc:
+            messagebox.showerror("MusicMix Studio", str(exc))
+            return
+        self.save_settings(cfg)
+        self.cancel_event = threading.Event()
+        self.btn_start.configure(state="disabled")
+        self.btn_cancel.configure(state="normal")
+        self.var_progress.set(0.0)
+        self.var_log.set("")
+        self.render_clock = time.monotonic()
+        renderer = Renderer(emit=lambda **kw: self.queue.put(("update", kw)), cancel=self.cancel_event)
+
+        def work():
+            try:
+                renderer.render(cfg)
+                self.queue.put(("done", None))
+            except Cancelled:
+                self.queue.put(("cancelled", None))
+            except Exception as exc:  # noqa: BLE001 - báo cho người dùng
+                self.queue.put(("error", str(exc)))
+
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+
+    def cancel(self):
+        self.cancel_event.set()
+        self.var_status.set("Đang hủy…")
+
+    def poll(self):
+        try:
+            while True:
+                kind, payload = self.queue.get_nowait()
+                if kind == "update":
+                    if "status" in payload:
+                        self.var_status.set(str(payload["status"]))
+                    if "progress" in payload:
+                        self.var_progress.set(max(0.0, min(1.0, float(payload["progress"]))))
+                elif kind in ("done", "cancelled"):
+                    self.btn_start.configure(state="normal")
+                    self.btn_cancel.configure(state="disabled")
+                    self.var_status.set("Xong." if kind == "done" else "Đã hủy.")
+                    if kind == "done":
+                        self.var_progress.set(1.0)
+                elif kind == "update_ready":
+                    self.var_status.set("Đang cài bản cập nhật…")
+                    try:
+                        subprocess.Popen([payload, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+                        self.after(1500, self.destroy)
+                    except OSError as exc:
+                        messagebox.showerror("MusicMix Studio", f"Không chạy được bộ cài: {exc}")
+                elif kind == "error":
+                    self.btn_start.configure(state="normal")
+                    self.btn_cancel.configure(state="disabled")
+                    self.var_status.set("Lỗi.")
+                    messagebox.showerror("MusicMix Studio", payload)
+        except queue.Empty:
+            pass
+        self.after(120, self.poll)
+
+    def open_output(self):
+        path = self.v["output"].get().strip()
+        if path and Path(path).isdir():
+            try:
+                os.startfile(path)  # type: ignore[attr-defined]
+            except (AttributeError, OSError):
+                import webbrowser
+                webbrowser.open("file://" + path)
+
+    def check_update(self):
+        def check():
+            try:
+                url = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+                with urllib.request.urlopen(urllib.request.Request(url), timeout=10) as r:
+                    data = json.load(r)
+                latest = str(data.get("tag_name", "")).lstrip("v")
+                if version_tuple(latest) > version_tuple(VERSION):
+                    assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
+                    self.after(0, lambda: self._offer_update(latest, assets.get(SETUP_NAME)))
+            except Exception:
+                pass
+        threading.Thread(target=check, daemon=True).start()
+
+    def _offer_update(self, latest, download_url):
+        if not messagebox.askyesno(APP, f"Có bản mới {latest} (đang dùng {VERSION}). Cập nhật ngay?"):
+            return
+        if not download_url:
+            messagebox.showinfo(APP, "Bản mới chưa có file cài.")
+            return
+        self.var_status.set("Đang tải bản cập nhật…")
+
+        def work():
+            try:
+                target = Path(tempfile.gettempdir()) / SETUP_NAME
+                urllib.request.urlretrieve(download_url, target)
+                expected = None
+                with urllib.request.urlopen(download_url + ".sha256", timeout=10) as r:
+                    text = r.read().decode("utf-8", "replace")
+                    expected = text.split()[0].strip() if text.split() else None
+                import hashlib
+                digest = hashlib.sha256(target.read_bytes()).hexdigest()
+                if expected and digest.lower() != expected.lower():
+                    self.queue.put(("error", "Bản cập nhật không khớp chuẩn SHA-256."))
+                    return
+                self.queue.put(("update_ready", str(target)))
+            except Exception as exc:  # noqa: BLE001
+                self.queue.put(("error", f"Không tải được bản cập nhật: {exc}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def close(self):
+        if self.worker and self.worker.is_alive():
+            if not messagebox.askyesno(APP, "Đang tạo video. Vẫn thoát?"):
+                return
+            self.cancel_event.set()
+        self.destroy()
+
+    def destroy(self):
+        try:
+            super().destroy()
+        except Exception:
+            pass
+
+
+def _selftest_render(root):
+    """Dựng media mẫu bằng FFmpeg đi kèm rồi render thử 6 giây với đủ lớp phủ."""
+    ff = media_tool("ffmpeg")
+    music = root / "music"
+    video = root / "video"
+    lyric = root / "lyric"
+    for d in (music, video, lyric, root / "out"):
+        d.mkdir(parents=True, exist_ok=True)
+    r = Renderer()
+    r.run([ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+           "-c:a", "libmp3lame", "-b:a", "192k", str(music / "bai1.mp3")], timeout=120)
+    r.run([ff, "-y", "-loglevel", "error", "-f", "lavfi",
+           "-i", "testsrc2=size=640x360:rate=30:duration=8", "-c:v", "libx264",
+           "-pix_fmt", "yuv420p", str(video / "clip.mp4")], timeout=120)
+    (lyric / "bai1.lrc").write_text("[00:01.00]Dòng một\n[00:03.50]Dòng hai\n", encoding="utf-8")
+    cfg = {
+        "folders": [str(music), "", "", ""], "counts": [1, 0, 0, 0],
+        "video": str(video), "output": str(root / "out"), "output_format": FORMAT_MP4,
+        "mode": "1 tổ hợp", "loop_single_video": True, "trans_enabled": False,
+        "trans_seconds": 0.8, "trans_style": "Mờ chồng", "playlists": 1, "start": 1, "name": "",
+        "duration_mode": "time", "minimum": 6, "maximum": 6, "fade": 1,
+        "quality": "720p30", "video_bitrate": "", "acceleration": "CPU",
+        "fx_enabled": True, "fx_choice": oe.EFFECT_NAMES[0], "fx_pool": [oe.EFFECT_NAMES[0]],
+        "fx_per_song": True, "fx_opacity": 100,
+        "cw_enabled": True, "cw_items": [ocw.NAMES[2]], "cw_circle": 70, "cw_line": 60, "cw_opacity": 100,
+        "cta_enabled": True, "cta_buttons": [ob.CTA_NAMES[0]], "cta_corner": ob.CTA_CORNERS[0],
+        "cta_min": 0.05, "cta_max": 0.12, "sfx_enabled": True, "sfx_banks": [osf.BANK_NAMES[0]],
+        "sfx_gain": -12, "cam_enabled": True, "cam_style": oc.CAM_STYLES[0],
+        "cam_parts": list(oc.CAM_PARTS), "cam_label": "", "cam_iso": "400", "cam_f": "2.8",
+        "cam_speed": "1/60", "cam_awb": "AWB",
+        "lyr_enabled": True, "lyr_folder": str(lyric), "lyr_font": "Segoe UI", "lyr_font_file": "",
+        "lyr_size": "Vừa", "lyr_custom": "", "lyr_pos": "Dưới", "lyr_x": 50, "lyr_y": 90,
+        "lyr_color": "FFFFFF", "lyr_style": "Viền đen",
+    }
+    r.render(cfg)
+    out_file = root / "out" / "01.mp4"
+    return f"RENDER OK {out_file.stat().st_size} bytes" if out_file.is_file() else "RENDER MISSING"
+
+
+def _selftest():
+    """Kiểm tra nhanh bản đóng gói: dựng giao diện + (tuỳ chọn) render thử, ghi kết quả ra file."""
+    out = Path(os.environ.get("TEMP", ".")) / "mm_selftest.txt"
+    import traceback
+    lines = []
+    try:
+        app = App()
+        app.update_idletasks()
+        app.update()
+        cfg = app.config_values()
+        app.refresh_preview()
+        app.update()
+        app.destroy()
+        lines.append(f"GUI OK {len(cfg)} fields {VERSION}")
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"GUI FAIL {type(exc).__name__}: {exc}")
+    if "render" in sys.argv[2:]:
+        try:
+            root = Path(os.environ.get("TEMP", ".")) / "mm_selftest"
+            lines.append(_selftest_render(root))
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"RENDER FAIL {type(exc).__name__}: {exc}")
+            lines.append(traceback.format_exc()[-800:])
+    out.write_text("\n".join(lines), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        _selftest()
+        raise SystemExit(0)
+    app = App()
+    app.withdraw()
+    claims = require_license(app, HOME)
+    if claims:
+        app.authorized = True
+        app.license_monitor_enabled = True
+        app.title(license_title(claims))
+        app.deiconify()
+        app.mainloop()
+    else:
+        app.destroy()
