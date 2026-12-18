@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -1165,17 +1165,20 @@ class App(tk.Tk):
         row.pack(fill="x", padx=18, pady=(4, 0))
         ttk.Progressbar(row, variable=self.var_progress, maximum=1.0,
                         style="Horizontal.TProgressbar").pack(fill="x", pady=(0, 6))
-        line = tk.Frame(footer, bg=WORKSPACE)
-        line.pack(fill="x", padx=18, pady=(0, 10))
-        tk.Label(line, textvariable=self.var_status, bg=WORKSPACE, fg=TEXT,
+        status_line = tk.Frame(footer, bg=WORKSPACE)
+        status_line.pack(fill="x", padx=18, pady=(0, 6))
+        tk.Label(status_line, textvariable=self.var_status, bg=WORKSPACE, fg=TEXT,
                  font=("Segoe UI", 9)).pack(side="left")
         self.var_clock = tk.StringVar(value="Đã chạy: 00:00:00  ·  Còn khoảng: --:--:--")
-        tk.Label(line, textvariable=self.var_clock, bg=WORKSPACE, fg=MUTED,
+        tk.Label(status_line, textvariable=self.var_clock, bg=WORKSPACE, fg=MUTED,
                  font=("Segoe UI", 9)).pack(side="right")
+
+        line = tk.Frame(footer, bg=WORKSPACE)
+        line.pack(fill="x", padx=18, pady=(0, 10))
         self.btn_start = self.button(line, "Tạo video", self.begin, primary=True)
-        self.btn_start.pack(side="left", padx=(18, 8))
+        self.btn_start.pack(side="left")
         self.btn_cancel = self.button(line, "Hủy", self.cancel)
-        self.btn_cancel.pack(side="left")
+        self.btn_cancel.pack(side="left", padx=(8, 0))
         self.btn_cancel.configure(state="disabled")
         self.button(line, "Mở thư mục xuất", self.open_output).pack(side="right", padx=(8, 0))
         self.button(line, "Kiểm tra cập nhật", self.check_update).pack(side="right")
@@ -1359,8 +1362,8 @@ class App(tk.Tk):
         for k, part in enumerate(oc.CAM_PARTS):
             var = tk.BooleanVar(value=True)
             self.cam_part_vars[part] = var
-            self.check(parts, var, part).grid(row=k // 2, column=k % 2, sticky="w", padx=(0, 8))
-        self.field_row(body, "Nhãn chất lượng", lambda r: self.entry(r, self.v["cam_label"], width=20))
+            self.check(parts, var, part).grid(row=k // 2, column=k % 2, sticky="w", padx=(0, 18), pady=1)
+        self.field_row(body, "Nội dung nhãn", lambda r: self.entry(r, self.v["cam_label"], width=20))
         self.field_row(body, "ISO", lambda r: self.entry(r, self.v["cam_iso"], width=8))
         self.field_row(body, "Khẩu độ F", lambda r: self.entry(r, self.v["cam_f"], width=8))
         self.field_row(body, "Tốc độ màn trập", lambda r: self.entry(r, self.v["cam_speed"], width=8))

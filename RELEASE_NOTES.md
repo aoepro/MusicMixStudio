@@ -1,4 +1,4 @@
-# MusicMix Studio 1.4.6 (bản viết lại)
+# MusicMix Studio 1.4.7 (bản viết lại)
 
 - Làm lại giao diện theo bản gốc: header bar (tên + phiên bản + nút Bản quyền), tab đánh số 1/2/3
   có gạch chân mint, card bo góc có icon, bảng nhóm nhạc (Nhóm / Thư mục / Có sẵn / Số bài),
@@ -10,3 +10,4 @@
   Nút Kêu Gọi (4 bộ), Lyric .lrc/.srt (ASS, xem trước 16:9, kéo vị trí), sound effect, MP3 320k,
   chất lượng 720p/1080p/1440p/4K30, NVENC hoặc CPU, CBR, GOP 15.
 - Tự kiểm: `Music Mix Studio.exe --selftest render`.
+- Sửa footer: dòng trạng thái + Đã chạy/Còn khoảng tách khỏi hàng nút (không còn bị nút che).
