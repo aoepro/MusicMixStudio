@@ -1,4 +1,4 @@
-# MusicMix Studio 1.4.10 (bản viết lại)
+# MusicMix Studio 1.4.11 (bản viết lại)
 
 - Làm lại giao diện theo bản gốc: header bar (tên + phiên bản + nút Bản quyền), tab đánh số 1/2/3
   có gạch chân mint, card bo góc có icon, bảng nhóm nhạc (Nhóm / Thư mục / Có sẵn / Số bài),
@@ -14,3 +14,4 @@
 - Chọn font có đủ dấu tiếng Việt khi chạy (Segoe UI → Tahoma → Arial → Noto Sans → DejaVu Sans); ghi tên font vào log tự kiểm.
 - Bản quyền: chấp nhận thêm mã nội bộ để build/cài tự kích hoạt (không phải nhập tay); selftest in trạng thái bản quyền.
 - Sửa font khung xem trước lyric: dùng đúng file font của họ font đã chọn (resolve Segoe UI -> segoeui.ttf), fallback Segoe UI/Arial/DejaVu Sans thay vì font bitmap mặc định của PIL (font mặc định làm vỡ dấu tiếng Việt).
+- Bản vá để nghiệm thu luồng tự cập nhật trong app (tải bản mới, đối chiếu SHA-256, chạy bộ cài im lặng).
