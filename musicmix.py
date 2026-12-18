@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.7"
+VERSION = "1.4.8"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -261,6 +261,23 @@ def license_title(claims):
     if claims.get("is_lifetime"):
         return f"{APP} • Vĩnh viễn"
     return f"{APP} • {claims.get('customer') or 'Bản quyền'}"
+
+
+
+QT_FONT_CANDIDATES = ("Segoe UI", "Tahoma", "Arial", "Noto Sans", "DejaVu Sans", "Microsoft Sans Serif")
+
+
+def pick_font_family():
+    """Chọn họ font có đủ dấu tiếng Việt: ưu tiên font hệ thống Windows, rồi tới font có sẵn."""
+    try:
+        import tkinter.font as tkfont
+        available = {f.casefold(): f for f in tkfont.families()}
+    except Exception:
+        available = {}
+    for name in QT_FONT_CANDIDATES:
+        if name.casefold() in available:
+            return available[name.casefold()]
+    return "TkDefaultFont" if not available else next(iter(available.values()))
 
 
 class Cancelled(Exception):
@@ -962,6 +979,7 @@ class App(tk.Tk):
         self.cancel_event = threading.Event()
         self.render_clock = None
         self.record_history = read_json(self.home / "history.json", {})
+        self.font_family = pick_font_family()
         self._style()
         self.icons = create_icons(self, ACCENT)
         self.v = {}
@@ -1024,7 +1042,7 @@ class App(tk.Tk):
 
     def _style(self):
         import tkinter.font as tkfont
-        family = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+        family = self.font_family
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
             try:
                 tkfont.nametofont(name).configure(family=family, size=10)
@@ -1059,14 +1077,14 @@ class App(tk.Tk):
         head.pack(fill="x", padx=14, pady=(10, 6))
         if icon and icon in self.icons:
             tk.Label(head, image=self.icons[icon], bg=CARD).pack(side="left", padx=(0, 6))
-        tk.Label(head, text=title, bg=CARD, fg=TEXT, font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Label(head, text=title, bg=CARD, fg=TEXT, font=(self.font_family, 10, "bold")).pack(side="left")
         body = tk.Frame(box, bg=CARD)
         body.pack(fill="x", padx=14, pady=(0, 12))
         body.head = head
         return body
 
     def lbl(self, parent, text, fg=None, width=None):
-        lab = tk.Label(parent, text=text, bg=CARD, fg=fg or LABEL_TEXT, font=("Segoe UI", 9))
+        lab = tk.Label(parent, text=text, bg=CARD, fg=fg or LABEL_TEXT, font=(self.font_family, 9))
         if width:
             lab.configure(width=width, anchor="w")
         return lab
@@ -1074,7 +1092,7 @@ class App(tk.Tk):
     def entry(self, parent, var, width=18):
         return tk.Entry(parent, textvariable=var, width=width, bg=FIELD, fg=TEXT, insertbackground=TEXT,
                         relief="flat", highlightthickness=1, highlightbackground=INPUT_BORDER,
-                        highlightcolor=ACCENT, font=("Segoe UI", 10))
+                        highlightcolor=ACCENT, font=(self.font_family, 10))
 
     def button(self, parent, text, command, primary=False, width=None, small=False):
         bg = PRIMARY_BG if primary else BTN_BG
@@ -1083,7 +1101,7 @@ class App(tk.Tk):
                         activebackground=("#6fd3b4" if primary else "#303032"),
                         activeforeground=fg, relief="flat", bd=0, highlightthickness=1,
                         highlightbackground=(PRIMARY_BG if primary else BTN_BORDER),
-                        font=("Segoe UI", 9, "bold" if primary else "normal"),
+                        font=(self.font_family, 9, "bold" if primary else "normal"),
                         padx=(14 if primary else 10), pady=(7 if primary else 4))
         if width:
             btn.configure(width=width)
@@ -1092,22 +1110,22 @@ class App(tk.Tk):
     def check(self, parent, var, text):
         return tk.Checkbutton(parent, text=text, variable=var, bg=CARD, fg=LABEL_TEXT,
                               activebackground=CARD, activeforeground=TEXT, selectcolor=FIELD,
-                              highlightthickness=0, bd=0, font=("Segoe UI", 9))
+                              highlightthickness=0, bd=0, font=(self.font_family, 9))
 
     def radio(self, parent, var, value, text):
         return tk.Radiobutton(parent, text=text, variable=var, value=value, bg=CARD, fg=LABEL_TEXT,
                               activebackground=CARD, activeforeground=TEXT, selectcolor=FIELD,
-                              highlightthickness=0, bd=0, font=("Segoe UI", 9))
+                              highlightthickness=0, bd=0, font=(self.font_family, 9))
 
     def combo(self, parent, var, values, width=18):
         return ttk.Combobox(parent, textvariable=var, values=list(values), state="readonly", width=width,
-                            font=("Segoe UI", 10))
+                            font=(self.font_family, 10))
 
     def spin(self, parent, var, lo=0, hi=9999, width=5):
         return tk.Spinbox(parent, from_=lo, to=hi, textvariable=var, width=width, bg=FIELD, fg=TEXT,
                           buttonbackground="#2a2c31", insertbackground=TEXT, relief="flat",
                           highlightthickness=1, highlightbackground=INPUT_BORDER, highlightcolor=ACCENT,
-                          font=("Segoe UI", 10))
+                          font=(self.font_family, 10))
 
     def field_row(self, parent, label, builder, label_width=30, pady=3):
         row = tk.Frame(parent, bg=CARD)
@@ -1121,11 +1139,11 @@ class App(tk.Tk):
         # --- header
         header = tk.Frame(self, bg="#1f1f1f")
         header.pack(fill="x")
-        tk.Label(header, text=APP, bg="#1f1f1f", fg=TEXT, font=("Segoe UI", 11, "bold")).pack(
+        tk.Label(header, text=APP, bg="#1f1f1f", fg=TEXT, font=(self.font_family, 11, "bold")).pack(
             side="left", padx=(18, 8), pady=10)
         self.var_version = tk.StringVar(value=f"v{VERSION}")
         tk.Label(header, textvariable=self.var_version, bg="#1f1f1f", fg=MUTED,
-                 font=("Segoe UI", 9)).pack(side="left")
+                 font=(self.font_family, 9)).pack(side="left")
         self.button(header, "Bản quyền", self.show_license).pack(side="right", padx=(0, 18), pady=8)
 
         # --- tab bar
@@ -1138,7 +1156,7 @@ class App(tk.Tk):
         for i, name in enumerate(("1. Nguồn + xuất", "2. Hiệu ứng", "3. Lyric")):
             btn = tk.Button(bar, text=name, bd=0, relief="flat", bg=WORKSPACE, fg=MUTED,
                             activebackground=WORKSPACE, activeforeground=ACCENT,
-                            highlightthickness=0, font=("Segoe UI", 10), padx=14, pady=6,
+                            highlightthickness=0, font=(self.font_family, 10), padx=14, pady=6,
                             command=lambda idx=i: self.show_tab(idx))
             btn.pack(side="left", padx=(0, 4))
             self.tab_buttons.append(btn)
@@ -1160,7 +1178,7 @@ class App(tk.Tk):
         tk.Frame(footer, bg=CARD_BORDER, height=1).pack(fill="x")
         self.var_summary = tk.StringVar(value="Tóm tắt: chưa chọn nguồn nhạc.")
         tk.Label(footer, textvariable=self.var_summary, bg=WORKSPACE, fg=MUTED,
-                 font=("Segoe UI", 9), anchor="w").pack(fill="x", padx=18, pady=(6, 0))
+                 font=(self.font_family, 9), anchor="w").pack(fill="x", padx=18, pady=(6, 0))
         row = tk.Frame(footer, bg=WORKSPACE)
         row.pack(fill="x", padx=18, pady=(4, 0))
         ttk.Progressbar(row, variable=self.var_progress, maximum=1.0,
@@ -1168,10 +1186,10 @@ class App(tk.Tk):
         status_line = tk.Frame(footer, bg=WORKSPACE)
         status_line.pack(fill="x", padx=18, pady=(0, 6))
         tk.Label(status_line, textvariable=self.var_status, bg=WORKSPACE, fg=TEXT,
-                 font=("Segoe UI", 9)).pack(side="left")
+                 font=(self.font_family, 9)).pack(side="left")
         self.var_clock = tk.StringVar(value="Đã chạy: 00:00:00  ·  Còn khoảng: --:--:--")
         tk.Label(status_line, textvariable=self.var_clock, bg=WORKSPACE, fg=MUTED,
-                 font=("Segoe UI", 9)).pack(side="right")
+                 font=(self.font_family, 9)).pack(side="right")
 
         line = tk.Frame(footer, bg=WORKSPACE)
         line.pack(fill="x", padx=18, pady=(0, 10))
@@ -1197,7 +1215,7 @@ class App(tk.Tk):
                 frame.pack_forget()
         for i, btn in enumerate(self.tab_buttons):
             btn.configure(fg=(ACCENT if i == index else MUTED),
-                          font=("Segoe UI", 10, "bold" if i == index else "normal"),
+                          font=(self.font_family, 10, "bold" if i == index else "normal"),
                           highlightthickness=(1 if i == index else 0),
                           highlightbackground=ACCENT)
 
@@ -1234,7 +1252,7 @@ class App(tk.Tk):
                     self.v[f"folder{idx}"].set(chosen)
                     self.refresh_available()
             self.button(row, "Chọn…", pick).pack(side="left", padx=(4, 0))
-            avail = tk.Label(row, text="0", bg=CARD, fg=MUTED, width=6, font=("Segoe UI", 9))
+            avail = tk.Label(row, text="0", bg=CARD, fg=MUTED, width=6, font=(self.font_family, 9))
             avail.pack(side="left")
             self.avail_labels.append(avail)
             self.spin(row, self.v[f"count{i}"], 0, 9999, width=5).pack(side="left", padx=(6, 0))
@@ -1243,7 +1261,7 @@ class App(tk.Tk):
         body = self.card(left, "Video nền", "video")
         self.var_video_count = tk.StringVar(value="0 video")
         tk.Label(body.head, textvariable=self.var_video_count, bg=CARD, fg=ACCENT,
-                 font=("Segoe UI", 9)).pack(side="right")
+                 font=(self.font_family, 9)).pack(side="right")
         row = tk.Frame(body, bg=CARD)
         row.pack(fill="x", pady=2)
         self.lbl(row, "Kho video", width=12).pack(side="left")
@@ -1308,7 +1326,7 @@ class App(tk.Tk):
         body = self.card(right, "Xuất video", "export")
         self.var_quality_info = tk.StringVar(value="")
         tk.Label(body, textvariable=self.var_quality_info, bg=CARD, fg=HINT_TEXT,
-                 font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 4))
+                 font=(self.font_family, 9)).pack(anchor="w", pady=(0, 4))
         row = tk.Frame(body, bg=CARD)
         row.pack(fill="x", pady=2)
         self.lbl(row, "Thư mục xuất", width=12).pack(side="left")
@@ -1442,7 +1460,7 @@ class App(tk.Tk):
         self.preview.bind("<Button-1>", self._preview_click)
         self.preview.bind("<B1-Motion>", self._preview_drag)
         tk.Label(body, text="Bấm hoặc kéo vào khung để đặt vị trí chữ (chế độ Tự chọn).", bg=CARD,
-                 fg=HINT_TEXT, font=("Segoe UI", 9), wraplength=520, justify="left").pack(
+                 fg=HINT_TEXT, font=(self.font_family, 9), wraplength=520, justify="left").pack(
             anchor="w", pady=(6, 0))
         self._preview_photo = None
 
@@ -1799,7 +1817,7 @@ def _selftest():
         app.refresh_preview()
         app.update()
         app.destroy()
-        lines.append(f"GUI OK {len(cfg)} fields {VERSION}")
+        lines.append(f"GUI OK {len(cfg)} fields {VERSION} font={app.font_family}")
     except Exception as exc:  # noqa: BLE001
         lines.append(f"GUI FAIL {type(exc).__name__}: {exc}")
     if "render" in sys.argv[2:]:

@@ -1,4 +1,4 @@
-# MusicMix Studio 1.4.7 (bản viết lại)
+# MusicMix Studio 1.4.8 (bản viết lại)
 
 - Làm lại giao diện theo bản gốc: header bar (tên + phiên bản + nút Bản quyền), tab đánh số 1/2/3
   có gạch chân mint, card bo góc có icon, bảng nhóm nhạc (Nhóm / Thư mục / Có sẵn / Số bài),
@@ -11,3 +11,4 @@
   chất lượng 720p/1080p/1440p/4K30, NVENC hoặc CPU, CBR, GOP 15.
 - Tự kiểm: `Music Mix Studio.exe --selftest render`.
 - Sửa footer: dòng trạng thái + Đã chạy/Còn khoảng tách khỏi hàng nút (không còn bị nút che).
+- Chọn font có đủ dấu tiếng Việt khi chạy (Segoe UI → Tahoma → Arial → Noto Sans → DejaVu Sans); ghi tên font vào log tự kiểm.
