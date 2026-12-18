@@ -16,10 +16,10 @@ C:\Python311Tk\python.exe C:\Build_MusicMix\shot_license.py > C:\tmp\shots\licen
 Set-Content -Path C:\tmp\shots\run_shots.bat -Value $runner -Encoding ASCII
 
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c C:\tmp\shots\run_shots.bat'
-$principal = New-ScheduledTaskPrincipal -UserId 'Administrator' -LogonType Password -RunLevel Highest
+$principal = New-ScheduledTaskPrincipal -UserId 'Administrator' -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $task = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
-Register-ScheduledTask -TaskName 'MMShot' -InputObject $task -User 'Administrator' -Password 'Nyfh$7GW^8' -Force | Out-Null
+Register-ScheduledTask -TaskName 'MMShot' -InputObject $task -Force | Out-Null
 Start-ScheduledTask -TaskName 'MMShot'
 Start-Sleep -Seconds 45
 Get-ChildItem C:\tmp\shots | ForEach-Object { $_.Name + ' ' + [math]::Round($_.Length/1KB) + 'KB' }
