@@ -1,4 +1,4 @@
-# MusicMix Studio 1.4.12 (bản viết lại)
+# MusicMix Studio 1.4.13 (bản viết lại)
 
 - Làm lại giao diện theo bản gốc: header bar (tên + phiên bản + nút Bản quyền), tab đánh số 1/2/3
   có gạch chân mint, card bo góc có icon, bảng nhóm nhạc (Nhóm / Thư mục / Có sẵn / Số bài),
@@ -16,3 +16,4 @@
 - Sửa font khung xem trước lyric: dùng đúng file font của họ font đã chọn (resolve Segoe UI -> segoeui.ttf), fallback Segoe UI/Arial/DejaVu Sans thay vì font bitmap mặc định của PIL (font mặc định làm vỡ dấu tiếng Việt).
 - Bản vá để nghiệm thu luồng tự cập nhật trong app (tải bản mới, đối chiếu SHA-256, chạy bộ cài im lặng).
 - Sửa lỗi mở app lần đầu không thấy cửa sổ: hộp thoại kích hoạt bị `transient(parent)` khi cửa sổ chính đang ẩn nên Windows ẩn luôn -> app chạy nền không có giao diện. Giờ chỉ transient khi cha hiện + deiconify/lift/wait_visibility; thêm style tối cho hộp thoại (Title/Hint/Primary/TFrame).
+- Tối ưu tốc độ: cảng đường nhanh Loop 1 video (dựng 1 đoạn loop rồi concat copy, không mã hóa lại cả video) khi không bật lớp phủ; x264 bf=0 refs=2; -filter_complex_threads; bỏ scale thừa cho hiệu ứng 1080p; AAC encoder -aac_coder fast (nhanh ~4x, chất lượng tương đương).

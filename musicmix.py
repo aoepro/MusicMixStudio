@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.12"
+VERSION = "1.4.13"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -113,7 +113,7 @@ def video_encoding(cfg, gpu):
         "-profile:v", "high", "-level:v", quality_spec(cfg)["level"], "-pix_fmt", "yuv420p",
         "-b:v", str(bitrate), "-minrate", str(bitrate), "-maxrate", str(bitrate),
         "-bufsize", str(min(bitrate * 2, 62_500_000)),
-        "-g", "15", "-bf", "3", "-force_key_frames", "expr:gte(t,n_forced*0.5)",
+        "-g", "15", "-bf", "0", "-force_key_frames", "expr:gte(t,n_forced*0.5)",
         "-flags", "+cgop", "-r", "30", "-fps_mode", "cfr", "-enc_time_base", "1:30",
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
         "-color_range", "tv", "-field_order", "progressive",
@@ -125,7 +125,7 @@ def video_encoding(cfg, gpu):
             "-rc-lookahead", "20", "-no-scenecut", "1", "-strict_gop", "1", "-forced-idr", "1",
         ] + common
     return [
-        "-c:v", "libx264", "-preset", "veryfast", "-refs", "3",
+        "-c:v", "libx264", "-preset", "veryfast", "-refs", "2",
         "-x264-params",
         "nal-hrd=cbr:filler=1:force-cfr=1:keyint=15:min-keyint=15:scenecut=0:open-gop=0",
     ] + common
@@ -290,6 +290,8 @@ class Renderer:
         self.emit = emit or (lambda **kw: None)
         self.cancel = cancel or threading.Event()
         self.streams = {}
+        self.loop_prepared = {}
+        self.cache_dir = Path(tempfile.gettempdir()) / "MusicMixStudio-cache"
         self.width = 1920
         self.height = 1080
         self.ffmpeg_exe = media_tool("ffmpeg")
@@ -805,6 +807,142 @@ class Renderer:
         self.emit(status="Xong.", progress=1.0)
         return True
 
+    def encode_args(self, cfg, gpu):
+        enc = video_encoding(cfg, gpu)
+        if self.legacy_ffmpeg():
+            enc = [("-vsync" if a == "-fps_mode" else a) for a in enc]
+            out_enc = []
+            skip = False
+            for a in enc:
+                if skip:
+                    skip = False
+                    continue
+                if a == "-enc_time_base":
+                    skip = True
+                    continue
+                out_enc.append(a)
+            enc = out_enc
+        return enc
+
+    def prepare_loop(self, path):
+        """Clip nặng (lớn hơn khung đầu ra, HEVC/AV1/VP9, hoặc phải đổi màu) dựng 1 lần
+        thành bản 30fps mỗi khung là khung khóa (giải mã nhanh); clip nhẹ giữ nguyên."""
+        key = str(path)
+        if key in self.loop_prepared:
+            return self.loop_prepared[key]
+        stream = self.stream(path)
+        codec = str(stream.get("codec_name") or "").lower()
+        vf = self.video_filter(path)
+        heavy = (int(stream.get("width") or 0) > self.width
+                 or int(stream.get("height") or 0) > self.height
+                 or codec in ("hevc", "av1", "vp9")
+                 or "zscale" in vf)
+        if not heavy:
+            self.loop_prepared[key] = Path(path)
+            return Path(path)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        out = self.cache_dir / ("loop-" + Path(path).stem + ".mp4")
+        self.emit(status="Đang dựng sẵn đoạn loop: " + Path(path).name)
+        self.ffmpeg(["-i", str(path), "-map", "0:v:0", "-an", "-vf", vf,
+                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-g", "1",
+                     "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
+                     "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                     "-color_range", "tv", "-field_order", "progressive", str(out)])
+        self.loop_prepared[key] = out
+        return out
+
+    def fast_loop_video(self, clip, total, n, style, encoding, video_only, on_progress=None):
+        """Loop 1 video không lớp phủ: dựng MỘT đoạn loop (trộn chuyển cảnh ở mối nối, dài bội
+        số 15 khung) rồi nối gói dữ liệu lặp đến đủ `total` khung, không mã hóa lại.
+        Trả về False nếu clip quá ngắn / không dùng được (khi đó chạy đường thường)."""
+        frames_total = int(math.ceil(self.duration(clip) * 30 - 1e-06))
+        if n and frames_total < ot.min_clip_frames(n):
+            return False
+        period = ((frames_total - n) // 15) * 15 if n else (frames_total // 15) * 15
+        if period < 15 or (n and period - n < 15) or total < period:
+            return False
+        src = self.prepare_loop(clip)
+        vf = self.video_filter(src) + ",tpad=stop_mode=clone:stop=-1"
+        tail_fix = ("setpts=N/(30*TB),setfield=prog,setparams=range=limited:color_primaries=bt709:"
+                    "color_trc=bt709:colorspace=bt709,format=yuv420p")
+        if n:
+            name = ot.pick(style, random.Random(), None)
+            cut = period + n
+            graph = (f"[0:v]{vf},split=3[a][b][c];"
+                     f"[a]trim=start_frame={n}:end_frame={cut - n},setpts=N/(30*TB),setsar=1[m];"
+                     f"[b]trim=start_frame={cut - n}:end_frame={cut},setpts=N/(30*TB),setsar=1[t];"
+                     f"[c]trim=start_frame=0:end_frame={n},setpts=N/(30*TB),setsar=1[h];"
+                     f"[t][h]xfade=transition={name}:duration={n / 30:.4f}:offset=0,format=yuv420p,"
+                     f"tpad=stop_mode=clone:stop=1,trim=end_frame={n},setpts=N/(30*TB),setsar=1[x];"
+                     f"[m][x]concat=n=2:v=1:a=0,{tail_fix}[v]")
+        else:
+            graph = f"[0:v]{vf},trim=end_frame={period},{tail_fix}[v]"
+
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        unit_file = self.cache_dir / "unit.mp4"
+        tail_file = self.cache_dir / "unit-tail.mp4"
+        repeats, rest = divmod(total, period)
+        self.emit(status="Đang dựng đoạn loop: " + clip.name)
+        for target_file, frames in ((unit_file, period), (tail_file, rest)):
+            if not frames:
+                continue
+            r = self.ffmpeg(["-i", str(src), "-filter_complex", graph, "-map", "[v]"] + list(encoding)
+                            + ["-frames:v", str(frames), "-an", "-video_track_timescale", "90000",
+                               str(target_file)])
+            if r.returncode != 0:
+                return False
+        listing = self.cache_dir / "loop-list.txt"
+        entries = [f"file '{unit_file.name}'"] * repeats + ([f"file '{tail_file.name}'"] if rest else [])
+        listing.write_text("ffconcat version 1.0\n" + "\n".join(entries) + "\n", encoding="utf-8")
+        if on_progress:
+            on_progress(0.1)
+        self.emit(status="Đang nối đoạn loop thành video…")
+        r = self.ffmpeg(["-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy",
+                         "-video_track_timescale", "90000", str(video_only)])
+        if r.returncode != 0:
+            return False
+        for leftover in (unit_file, tail_file, listing):
+            Path(leftover).unlink(missing_ok=True)
+        return True
+
+    def try_fast_loop(self, cfg, videos, video_index, total_frames, target, spans, temp, number,
+                      playlists, gpu, base, out_path, audio_args, audio_graph, audio_label):
+        """Đường nhanh cho Loop 1 video khi không bật lớp phủ nào."""
+        if not videos:
+            return False
+        clip = Path(videos[video_index % len(videos)])
+        n = ot.frames_for(cfg.get("trans_seconds")) if cfg.get("trans_enabled") else 0
+        style = cfg.get("trans_style") or ot.MIX_LABEL
+        video_only = temp / "video.mp4"
+        self.emit(status="Loop 1 video: dựng 1 đoạn loop rồi nối lặp (không mã hóa lại cả video).",
+                  progress=number / playlists)
+        try:
+            ok = self.fast_loop_video(clip, total_frames, n, style, self.encode_args(cfg, gpu),
+                                      str(video_only))
+        except Exception:  # noqa: BLE001 - lỗi thì quay về đường thường
+            ok = False
+        if not ok:
+            return False
+        audio_file = temp / "audio.m4a"
+        self.emit(status="Đang mã hóa âm thanh…", progress=(number + 0.6) / playlists)
+        r = self.ffmpeg(["-f", "concat", "-safe", "0", "-i", str(temp / "audio.txt")] + list(audio_args)
+                        + ["-filter_complex", audio_graph, "-map", audio_label,
+                           "-c:a", "aac", "-aac_coder", "fast", "-profile:a", "aac_low", "-b:a", "384k",
+                           "-ar", "48000", "-ac", "2", "-t", f"{target:.3f}", str(audio_file)])
+        if r.returncode != 0:
+            return False
+        self.emit(status="Đang ghép hình và tiếng…", progress=(number + 0.9) / playlists)
+        r = self.ffmpeg(["-i", str(video_only), "-i", str(audio_file), "-map", "0:v:0", "-map", "1:a:0",
+                         "-c", "copy", "-movflags", "+faststart", str(out_path)])
+        if r.returncode != 0:
+            return False
+        self.emit(status="Đang kiểm tra chuẩn file đầu ra…", progress=(number + 0.95) / playlists)
+        self.verify_output(out_path, target)
+        info = ["Loop 1 video: dựng 1 đoạn loop rồi nối lặp (không mã hóa lại cả video)."]
+        self.write_note(out_path.with_suffix(".txt"), base, spans, cfg, target, info)
+        self.emit(status=f"Đã xuất: {out_path.name}", progress=(number + 1) / playlists)
+        return True
+
     def build_and_encode(self, cfg, songs, target, total_frames, base, out_path, temp, number,
                          playlists, rng, gpu, videos, video_index):
         spans = []
@@ -842,6 +980,13 @@ class Renderer:
         idx += 1 if audio_args else 0
         parts.append(audio_graph)
 
+        if cfg.get("loop_single_video") and not any(
+                cfg.get(k) for k in ("fx_enabled", "cw_enabled", "cta_enabled", "cam_enabled", "lyr_enabled")):
+            if self.try_fast_loop(cfg, videos, video_index, total_frames, target, spans, temp,
+                                  number, playlists, gpu, base, out_path,
+                                  audio_args, audio_graph, audio_label):
+                return
+
         timeline, n = self.plan_timeline(videos if len(videos) == 1 or not cfg.get("loop_single_video") else videos,
                                          cfg, total_frames, rng)
         if cfg.get("loop_single_video"):
@@ -861,23 +1006,10 @@ class Renderer:
             f"color_trc=bt709:colorspace=bt709,format=yuv420p[v]"
         )
 
-        cmd = ["-filter_complex", ";".join(parts), "-map", "[v]", "-map", audio_label]
-        enc = video_encoding(cfg, gpu)
-        if self.legacy_ffmpeg():
-            enc = [("-vsync" if a == "-fps_mode" else a) for a in enc]
-            out_enc = []
-            skip = False
-            for a in enc:
-                if skip:
-                    skip = False
-                    continue
-                if a == "-enc_time_base":
-                    skip = True
-                    continue
-                out_enc.append(a)
-            enc = out_enc
-        cmd += enc
-        cmd += ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "384k", "-ar", "48000", "-ac", "2"]
+        cmd = ["-filter_complex_threads", str(os.cpu_count() or 4),
+               "-filter_complex", ";".join(parts), "-map", "[v]", "-map", audio_label]
+        cmd += self.encode_args(cfg, gpu)
+        cmd += ["-c:a", "aac", "-aac_coder", "fast", "-profile:a", "aac_low", "-b:a", "384k", "-ar", "48000", "-ac", "2"]
         cmd += ["-t", f"{target:.3f}", "-movflags", "+faststart", str(out_path)]
         self.emit(status="Ghép và xuất MP4…", progress=number / playlists)
         self.ffmpeg_progress(args + cmd, target, f"Playlist {number + 1}/{playlists} • {base}", number / playlists)

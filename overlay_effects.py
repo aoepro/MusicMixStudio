@@ -97,8 +97,9 @@ def effect_filters(first_input, current, plan, width, height, opacity):
         frames = max(1, round(end * 30) - round(start * 30))
         length = frames / 30
         fade = min(FADE, length / 2)
+        scale = f"scale={width}:{height}:flags=bicubic," if (width, height) != (1920, 1080) else ""
         parts.append(
-            f"[{first_input + k}:v]fps=30,scale={width}:{height}:flags=bicubic,"
+            f"[{first_input + k}:v]fps=30,{scale}"
             f"trim=end_frame={frames},setpts=PTS-STARTPTS,"
             f"fade=t=in:st=0:d={fade:g},"
             f"fade=t=out:st={length - fade:.3f}:d={fade:g},"
