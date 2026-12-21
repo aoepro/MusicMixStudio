@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.11"
+VERSION = "1.4.12"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -1064,6 +1064,17 @@ class App(tk.Tk):
                   bordercolor=[("focus", ACCENT)])
         style.configure("Horizontal.TProgressbar", troughcolor="#2a2c31", background=ACCENT,
                         bordercolor=CARD_BORDER, lightcolor=ACCENT, darkcolor=ACCENT)
+        # style cho hộp thoại kích hoạt
+        style.configure("Title.TLabel", background=WORKSPACE, foreground=TEXT, font=(family, 14, "bold"))
+        style.configure("Hint.TLabel", background=WORKSPACE, foreground=HINT_TEXT, font=(family, 9))
+        style.configure("Primary.TButton", background=PRIMARY_BG, foreground=PRIMARY_FG,
+                        font=(family, 10, "bold"), padding=(14, 6), borderwidth=0)
+        style.map("Primary.TButton", background=[("active", ACCENT)])
+        style.configure("TButton", background=BTN_BG, foreground=TEXT, padding=(12, 5), bordercolor=BTN_BORDER)
+        style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, bordercolor=INPUT_BORDER)
+        style.configure("TFrame", background=WORKSPACE)
+        style.configure("TLabelframe", background=WORKSPACE)
+        style.configure("TLabelframe.Label", background=WORKSPACE, foreground=TEXT)
         self.option_add("*TCombobox*Listbox.background", FIELD)
         self.option_add("*TCombobox*Listbox.foreground", TEXT)
         self.option_add("*TCombobox*Listbox.selectBackground", ACCENT)

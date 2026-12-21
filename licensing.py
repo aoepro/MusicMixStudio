@@ -116,9 +116,21 @@ def require_license(parent, storage):
     result = {}
     win = tk.Toplevel(parent)
     win.title("MusicMix Studio • Kích hoạt bản quyền")
-    win.configure(bg="#111827")
+    win.configure(bg="#1c1c1e")
     win.resizable(False, False)
-    win.transient(parent)
+    try:
+        # Cửa sổ chính đang ẩn (app.withdraw()) thì transient(parent) làm hộp thoại
+        # bị Windows ẩn luôn -> app chạy nhưng không có cửa sổ nào. Chỉ transient khi cha hiện.
+        if parent is not None and parent.winfo_viewable():
+            win.transient(parent)
+    except tk.TclError:
+        pass
+    win.deiconify()
+    win.lift()
+    try:
+        win.wait_visibility()
+    except tk.TclError:
+        pass
     frame = ttk.Frame(win, padding=(22, 18))
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text="Kích hoạt MusicMix Studio", style="Title.TLabel").pack(anchor="w")
@@ -171,5 +183,11 @@ def require_license(parent, storage):
     btn.pack(side="left")
     ttk.Button(btns, text="Đóng", command=win.destroy).pack(side="left", padx=(8, 0))
     win.bind("<Escape>", lambda e: win.destroy())
+    win.protocol("WM_DELETE_WINDOW", win.destroy)
+    win.lift()
+    try:
+        win.focus_force()
+    except tk.TclError:
+        pass
     win.wait_window()
     return result or None
