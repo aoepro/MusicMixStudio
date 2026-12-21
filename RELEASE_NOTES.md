@@ -1,4 +1,4 @@
-# MusicMix Studio 1.4.14 (bản viết lại)
+# MusicMix Studio 1.4.15 (bản viết lại)
 
 - Làm lại giao diện theo bản gốc: header bar (tên + phiên bản + nút Bản quyền), tab đánh số 1/2/3
   có gạch chân mint, card bo góc có icon, bảng nhóm nhạc (Nhóm / Thư mục / Có sẵn / Số bài),
@@ -18,3 +18,4 @@
 - Sửa lỗi mở app lần đầu không thấy cửa sổ: hộp thoại kích hoạt bị `transient(parent)` khi cửa sổ chính đang ẩn nên Windows ẩn luôn -> app chạy nền không có giao diện. Giờ chỉ transient khi cha hiện + deiconify/lift/wait_visibility; thêm style tối cho hộp thoại (Title/Hint/Primary/TFrame).
 - Tối ưu tốc độ: cảng đường nhanh Loop 1 video (dựng 1 đoạn loop rồi concat copy, không mã hóa lại cả video) khi không bật lớp phủ; x264 bf=0 refs=2; -filter_complex_threads; bỏ scale thừa cho hiệu ứng 1080p; AAC encoder -aac_coder fast (nhanh ~4x, chất lượng tương đương).
 - Tối ưu toàn diện: thêm tùy chọn 'Tốc độ xuất' (Chuẩn/Nhanh/Siêu nhanh → x264 veryfast/superfast/ultrafast, NVENC p4/p3/p1); chạy song song 2 playlist khi Số playlist > 1 và máy >= 4 core.
+- Sửa lỗi 'too many values to unpack (expected 2)' khi bật hiệu ứng nhạc / sóng nhạc với playlist từ 2 bài trở lên: `plan_effects`/`plan_waves` cần [(bắt đầu, kết thúc)] nhưng code truyền spans 4 phần tử.

@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.14"
+VERSION = "1.4.15"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -1012,9 +1012,10 @@ class Renderer:
         video_args, current, idx = self.build_video_chain(timeline, n, parts, idx)
         args += video_args
 
+        bounds = [(s, s + l) for _p, s, l, _c in spans]  # plan_effects/plan_waves cần [(bắt đầu, kết thúc)]
         info = []
-        current, idx = self.add_effects(cfg, spans, target, parts, current, idx, rng, args)
-        current, idx = self.add_waves(cfg, spans, target, parts, current, idx, rng, args)
+        current, idx = self.add_effects(cfg, bounds, target, parts, current, idx, rng, args)
+        current, idx = self.add_waves(cfg, bounds, target, parts, current, idx, rng, args)
         current, idx = self.add_cta(cfg, target, parts, current, idx, rng, args)
         current, idx = self.add_camera(cfg, temp, parts, current, idx, args)
         current, idx = self.add_lyrics(cfg, spans, target, temp, parts, current, idx, info)
