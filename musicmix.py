@@ -36,9 +36,13 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.13"
+VERSION = "1.4.14"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
+
+SPEED_MODES = ("Chuẩn", "Nhanh", "Siêu nhanh")
+X264_PRESETS = {"Chuẩn": "veryfast", "Nhanh": "superfast", "Siêu nhanh": "ultrafast"}
+NVENC_PRESETS = {"Chuẩn": "p4", "Nhanh": "p3", "Siêu nhanh": "p1"}
 
 QUALITY = {
     "720p30": {"width": 1280, "height": 720, "bitrate": 6, "level": "4.0", "level_code": 40},
@@ -109,6 +113,7 @@ def video_bitrate(cfg):
 
 def video_encoding(cfg, gpu):
     bitrate = video_bitrate(cfg)
+    speed = cfg.get("speed_mode") or SPEED_MODES[0]
     common = [
         "-profile:v", "high", "-level:v", quality_spec(cfg)["level"], "-pix_fmt", "yuv420p",
         "-b:v", str(bitrate), "-minrate", str(bitrate), "-maxrate", str(bitrate),
@@ -120,12 +125,12 @@ def video_encoding(cfg, gpu):
     ]
     if gpu:
         return [
-            "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "cbr",
+            "-c:v", "h264_nvenc", "-preset", NVENC_PRESETS.get(speed, "p4"), "-tune", "hq", "-rc", "cbr",
             "-multipass", "qres", "-spatial-aq", "1", "-temporal-aq", "0",
             "-rc-lookahead", "20", "-no-scenecut", "1", "-strict_gop", "1", "-forced-idr", "1",
         ] + common
     return [
-        "-c:v", "libx264", "-preset", "veryfast", "-refs", "2",
+        "-c:v", "libx264", "-preset", X264_PRESETS.get(speed, "veryfast"), "-refs", "2",
         "-x264-params",
         "nal-hrd=cbr:filler=1:force-cfr=1:keyint=15:min-keyint=15:scenecut=0:open-gop=0",
     ] + common
@@ -784,7 +789,7 @@ class Renderer:
         history = read_json(HOME / "history.json", {})
         gpu = self.use_gpu(cfg)
         self.emit(status="Đang kiểm tra nhạc…", progress=0.0)
-        for pi in range(playlists):
+        def run_one(pi):
             self.check_cancel()
             if cfg.get("loop_single_video"):
                 base = Path(videos[pi]).stem
@@ -799,11 +804,23 @@ class Renderer:
             temp = Path(tempfile.mkdtemp(prefix=".musicmix-", dir=str(out)))
             try:
                 self.emit(status=f"Playlist {pi + 1}/{playlists} • {base}", progress=pi / playlists)
-                self.build_and_encode(cfg, songs, target, total_frames, base, out_path, temp, pi, playlists, rng, gpu, videos, pi)
+                self.build_and_encode(cfg, songs, target, total_frames, base, out_path, temp, pi,
+                                      playlists, rng, gpu, videos, pi)
             finally:
                 shutil.rmtree(temp, ignore_errors=True)
             mark(songs, history)
             save_json(HOME / "history.json", history)
+
+        if playlists > 1 and (os.cpu_count() or 1) >= 4:
+            # nhiều playlist: 2 tiến trình song song (ffmpeg chỉ dùng ~2,75/4 core)
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(2, playlists)) as pool_ex:
+                futures = [pool_ex.submit(run_one, pi) for pi in range(playlists)]
+                for fut in futures:
+                    fut.result()
+        else:
+            for pi in range(playlists):
+                run_one(pi)
         self.emit(status="Xong.", progress=1.0)
         return True
 
@@ -1129,7 +1146,7 @@ class App(tk.Tk):
         "trans_seconds": str(ot.DEFAULT_SECONDS), "trans_style": ot.MIX_LABEL,
         "playlists": 1, "start": 1, "name": "Playlist", "duration_mode": "Khoảng thời gian",
         "minimum": "600", "maximum": "900", "fade": "2", "quality": DEFAULT_QUALITY,
-        "video_bitrate": "", "acceleration": "CPU + GPU",
+        "video_bitrate": "", "acceleration": "CPU + GPU", "speed_mode": SPEED_MODES[0],
         "fx_enabled": False, "fx_choice": oe.RANDOM_LABEL, "fx_pool": list(oe.EFFECT_NAMES),
         "fx_per_song": True, "fx_opacity": "100",
         "lyr_enabled": False, "lyr_folder": "", "lyr_font": "Segoe UI", "lyr_font_file": "",
@@ -1492,6 +1509,11 @@ class App(tk.Tk):
         self.combo(row, self.v["quality"], list(QUALITY), width=10).pack(side="left")
         row = tk.Frame(body, bg=CARD)
         row.pack(fill="x", pady=2)
+        self.lbl(row, "Tốc độ xuất", width=12).pack(side="left")
+        self.combo(row, self.v["speed_mode"], SPEED_MODES, width=12).pack(side="left")
+        self.lbl(row, "Nhanh hơn = nén kém hơn chút", fg=HINT_TEXT).pack(side="left", padx=(6, 0))
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
         self.lbl(row, "Bitrate (Mbps)", width=16).pack(side="left")
         self.entry(row, self.v["video_bitrate"], width=8).pack(side="left")
         self.lbl(row, "trống = theo chất lượng", fg=HINT_TEXT).pack(side="left", padx=(6, 0))
@@ -1710,6 +1732,7 @@ class App(tk.Tk):
             fade=float(str(self.v["fade"].get() or 0).replace(",", ".")),
             quality=self.v["quality"].get(), video_bitrate=self.v["video_bitrate"].get().strip(),
             acceleration=self.v["acceleration"].get(),
+            speed_mode=self.v["speed_mode"].get(),
             fx_enabled=bool(self.v["fx_enabled"].get()), fx_choice=self.v["fx_choice"].get(),
             fx_pool=list(oe.EFFECT_NAMES), fx_per_song=bool(self.v["fx_per_song"].get()),
             fx_opacity=fx_percent(self.v["fx_opacity"].get()),
