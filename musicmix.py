@@ -36,7 +36,7 @@ from licensing import require_license, verify
 from ui_icons import create_icons
 
 APP = "MusicMix Studio"
-VERSION = "1.4.15"
+VERSION = "1.4.16"
 UPDATE_REPO = "aoepro/MusicMixStudio"
 SETUP_NAME = "MusicMix-Studio-Setup.exe"
 
@@ -592,7 +592,10 @@ class Renderer:
         pool = [i for i, name in enumerate(ocw.NAMES) if name in (cfg.get("cw_items") or [])]
         if not pool:
             raise ValueError("Sóng nhạc từ clip: hãy tích ít nhất một kiểu.")
-        plan = ocw.plan_waves(pool, songs, target, rng)
+        if cfg.get("cw_fixed"):
+            plan = [(0.0, float(target), rng.choice(pool))]
+        else:
+            plan = ocw.plan_waves(pool, songs, target, rng)
         for clip_index in ocw.used_clips(plan):
             path = ocw.asset_file(clip_index)
             if not Path(path).is_file():
@@ -960,6 +963,47 @@ class Renderer:
         self.emit(status=f"Đã xuất: {out_path.name}", progress=(number + 1) / playlists)
         return True
 
+    def has_audio(self, path):
+        key = "a:" + str(path)
+        if key not in self.streams:
+            try:
+                out = subprocess.run(
+                    [self.ffprobe_exe, "-v", "error", "-select_streams", "a:0",
+                     "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+                    capture_output=True, creationflags=FLAGS, timeout=30,
+                ).stdout.decode("utf-8", "replace").strip()
+            except (OSError, subprocess.TimeoutExpired):
+                out = ""
+            self.streams[key] = bool(out)
+        return self.streams[key]
+
+    def mix_video_audio(self, timeline, n, target, parts, audio_label, first_idx):
+        """Trộn tiếng gốc của video nền vào bản âm thanh (cùng vị trí, cùng chuyển cảnh)."""
+        labels = []
+        for k, (clip, frames, _name, _f) in enumerate(timeline):
+            dur = frames / 30.0
+            if self.has_audio(clip):
+                parts.append(
+                    f"[{first_idx + k}:a]atrim=0:{dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[va{k}]"
+                )
+            else:
+                parts.append(
+                    f"anullsrc=r=48000:cl=stereo,atrim=0:{dur:.3f},"
+                    f"aformat=sample_fmts=fltp:channel_layouts=stereo[va{k}]"
+                )
+            labels.append(f"va{k}")
+        cur = labels[0]
+        for k in range(1, len(labels)):
+            if n:
+                parts.append(f"[{cur}][{labels[k]}]acrossfade=d={n / 30:.3f}:c1=tri:c2=tri[vax{k}]")
+            else:
+                parts.append(f"[{cur}][{labels[k]}]concat=n=2:v=0:a=1[vax{k}]")
+            cur = f"vax{k}"
+        parts.append(f"[{cur}]atrim=0:{target:.3f},asetpts=PTS-STARTPTS[vidA]")
+        parts.append(f"{audio_label}[vidA]amix=inputs=2:duration=first:normalize=0[aout2]")
+        return "[aout2]"
+
     def build_and_encode(self, cfg, songs, target, total_frames, base, out_path, temp, number,
                          playlists, rng, gpu, videos, video_index):
         spans = []
@@ -997,7 +1041,7 @@ class Renderer:
         idx += 1 if audio_args else 0
         parts.append(audio_graph)
 
-        if cfg.get("loop_single_video") and not any(
+        if cfg.get("loop_single_video") and not cfg.get("video_audio") and not any(
                 cfg.get(k) for k in ("fx_enabled", "cw_enabled", "cta_enabled", "cam_enabled", "lyr_enabled")):
             if self.try_fast_loop(cfg, videos, video_index, total_frames, target, spans, temp,
                                   number, playlists, gpu, base, out_path,
@@ -1009,8 +1053,11 @@ class Renderer:
         if cfg.get("loop_single_video"):
             clip = videos[video_index % len(videos)]
             timeline, n = [(clip, total_frames, None, total_frames)], 0
+        video_first_idx = idx
         video_args, current, idx = self.build_video_chain(timeline, n, parts, idx)
         args += video_args
+        if cfg.get("video_audio"):
+            audio_label = self.mix_video_audio(timeline, n, target, parts, audio_label, video_first_idx)
 
         bounds = [(s, s + l) for _p, s, l, _c in spans]  # plan_effects/plan_waves cần [(bắt đầu, kết thúc)]
         info = []
@@ -1046,7 +1093,10 @@ class Renderer:
         if cfg.get("trans_enabled"):
             lines.append(f"CHUYỂN CẢNH: {cfg.get('trans_style')} • {cfg.get('trans_seconds')} giây mỗi chỗ nối")
         if cfg.get("cw_enabled"):
-            lines.append("SÓNG NHẠC TỪ CLIP: " + ", ".join(cfg.get("cw_items") or []))
+            lines.append("SÓNG NHẠC TỪ CLIP: " + ", ".join(cfg.get("cw_items") or [])
+                         + (" (cố định 1 kiểu cả video)" if cfg.get("cw_fixed") else ""))
+        if cfg.get("video_audio"):
+            lines.append("GIỮ TIẾNG GỐC VIDEO NỀN: có")
         if cfg.get("fx_enabled"):
             lines.append("HIỆU ỨNG NHẠC: " + (cfg.get("fx_choice") or ", ".join(cfg.get("fx_pool") or [])))
         if cfg.get("cam_enabled"):
@@ -1143,7 +1193,7 @@ class App(tk.Tk):
     DEFAULTS = {
         "folders": ["", "", "", ""], "counts": [0, 0, 0, 0], "unlimited_duration": False,
         "video": "", "output": "", "output_format": FORMAT_MP4, "mode": "1 tổ hợp",
-        "loop_single_video": False, "trans_enabled": False,
+        "loop_single_video": False, "video_audio": False, "trans_enabled": False,
         "trans_seconds": str(ot.DEFAULT_SECONDS), "trans_style": ot.MIX_LABEL,
         "playlists": 1, "start": 1, "name": "Playlist", "duration_mode": "Khoảng thời gian",
         "minimum": "600", "maximum": "900", "fade": "2", "quality": DEFAULT_QUALITY,
@@ -1155,7 +1205,7 @@ class App(tk.Tk):
         "lyr_x": str(oly.DEFAULT_X), "lyr_y": str(oly.DEFAULT_Y), "lyr_color": "Trắng",
         "lyr_style": oly.DEFAULT_STYLE,
         "sfx_enabled": False, "sfx_banks": [], "sfx_gain": str(osf.DEFAULT_GAIN_DB),
-        "cw_enabled": False, "cw_items": list(ocw.NAMES),
+        "cw_enabled": False, "cw_fixed": False, "cw_choice": "Ngẫu nhiên", "cw_items": list(ocw.NAMES),
         "cw_circle": str(ocw.DEFAULT_CIRCLE_SIZE), "cw_line": str(ocw.DEFAULT_LINE_SIZE),
         "cw_opacity": str(ocw.DEFAULT_OPACITY),
         "cam_style": oc.CAM_STYLES[0], "cam_enabled": False, "cam_parts": list(oc.CAM_PARTS),
@@ -1435,6 +1485,7 @@ class App(tk.Tk):
                 self.refresh_available()
         self.button(row, "Chọn…", pick_video).pack(side="left", padx=(4, 0))
         self.check(body, self.v["loop_single_video"], "Loop 1 video").pack(anchor="w", pady=(4, 0))
+        self.check(body, self.v["video_audio"], "Giữ tiếng gốc video nền").pack(anchor="w", pady=(2, 0))
         row = tk.Frame(body, bg=CARD)
         row.pack(fill="x", pady=(2, 0))
         self.check(row, self.v["trans_enabled"], "Chuyển cảnh giữa các clip").pack(side="left")
@@ -1555,6 +1606,11 @@ class App(tk.Tk):
 
         body = self.card(right, "Sóng nhạc từ clip", "effect")
         self.check(body, self.v["cw_enabled"], "Bật sóng nhạc từ clip").pack(anchor="w", pady=2)
+        self.check(body, self.v["cw_fixed"], "Cố định 1 kiểu cả video").pack(anchor="w", pady=(0, 2))
+        row = tk.Frame(body, bg=CARD)
+        row.pack(fill="x", pady=2)
+        self.lbl(row, "Kiểu sóng", width=14).pack(side="left")
+        self.combo(row, self.v["cw_choice"], ("Ngẫu nhiên",) + ocw.NAMES, width=24).pack(side="left")
         self.field_row(body, "Cỡ vòng tròn (15–90 %)", lambda r: self.spin(r, self.v["cw_circle"], 15, 90))
         self.field_row(body, "Cỡ sóng ngang (20–100 %)", lambda r: self.spin(r, self.v["cw_line"], 20, 100))
         self.field_row(body, "Độ đậm (5–100)", lambda r: self.spin(r, self.v["cw_opacity"], 5, 100))
@@ -1651,6 +1707,8 @@ class App(tk.Tk):
             overlays = [n for n, on in (("hiệu ứng nhạc", cfg["fx_enabled"]), ("sóng nhạc", cfg["cw_enabled"]),
                                         ("khung máy quay", cfg["cam_enabled"]), ("nút kêu gọi", cfg["cta_enabled"]),
                                         ("lyric", cfg["lyr_enabled"]), ("sound effect", cfg["sfx_enabled"])) if on]
+            if cfg.get("video_audio"):
+                overlays.append("tiếng video gốc")
             parts.append(("lớp phủ: " + ", ".join(overlays)) if overlays else "chưa bật lớp phủ")
             self.var_summary.set("  ·  ".join(parts))
             q = quality_spec(cfg)
@@ -1721,6 +1779,7 @@ class App(tk.Tk):
             video=self.v["video"].get().strip(), output=self.v["output"].get().strip(),
             output_format=self.v["output_format"].get(), mode=self.v["mode"].get(),
             loop_single_video=bool(self.v["loop_single_video"].get()),
+            video_audio=bool(self.v["video_audio"].get()),
             trans_enabled=bool(self.v["trans_enabled"].get()),
             trans_seconds=transition_seconds(self.v["trans_seconds"].get()),
             trans_style=self.v["trans_style"].get(),
@@ -1749,7 +1808,9 @@ class App(tk.Tk):
             sfx_enabled=bool(self.v["sfx_enabled"].get()),
             sfx_banks=[osf.BANK_NAMES[0]] if self.v["sfx_bank0"].get() else [],
             sfx_gain=sfx_gain(self.v["sfx_gain"].get()),
-            cw_enabled=bool(self.v["cw_enabled"].get()), cw_items=list(ocw.NAMES),
+            cw_enabled=bool(self.v["cw_enabled"].get()), cw_fixed=bool(self.v["cw_fixed"].get()),
+            cw_items=([self.v["cw_choice"].get()] if self.v["cw_choice"].get() in ocw.NAMES
+                      else list(ocw.NAMES)),
             cw_circle=viz_number(self.v["cw_circle"].get(), 15, 90, "Sóng từ clip: cỡ vòng tròn từ 15 đến 90 %."),
             cw_line=viz_number(self.v["cw_line"].get(), 20, 100, "Sóng từ clip: cỡ sóng ngang từ 20 đến 100 %."),
             cw_opacity=viz_number(self.v["cw_opacity"].get(), 5, 100, "Sóng từ clip: độ đậm từ 5 đến 100."),
